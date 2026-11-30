@@ -86,7 +86,7 @@ function parseETParts(now: Date): ETParts {
   };
 }
 
-function shiftDateKey(dateKey: string, dayDelta: number): string {
+export function shiftDateKey(dateKey: string, dayDelta: number): string {
   const date = new Date(`${dateKey}T12:00:00Z`);
   date.setUTCDate(date.getUTCDate() + dayDelta);
   return date.toISOString().split('T')[0];
@@ -109,7 +109,7 @@ function regularCloseMinutes(dateKey: string): number {
   return MARKET_EARLY_CLOSES.get(dateKey) ?? MARKET_CLOSE_MINUTES;
 }
 
-function previousTradingDateKey(dateKey: string): string {
+export function previousTradingDateKey(dateKey: string): string {
   let cursor = dateKey;
   do {
     cursor = shiftDateKey(cursor, -1);

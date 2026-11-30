@@ -14,7 +14,8 @@ import type { HistoricalDataPoint } from '../types/portfolio';
 import type { ChartView } from '../hooks/usePortfolioData';
 import type { BenchmarkPoint, BenchmarkSeries } from '../hooks/useBenchmarkSeries';
 import { BENCHMARK_COLORS } from '../lib/benchmarks';
-import { formatChartDate, formatChartTime, formatCurrency } from '../utils/formatters';
+import { formatChange, formatChartDate, formatChartTime, formatCurrency } from '../utils/formatters';
+import { computeLiveCumReturn } from '../utils/thirtyDay';
 
 interface PerformanceChartProps {
   data: HistoricalDataPoint[];
@@ -34,10 +35,20 @@ interface ChartDataPoint {
   timestamp: number;
   formattedDate: string;
   value: number;
-  // Benchmark overlay: each fund's move mapped onto the dollar axis
-  // (overlay base × (1 + pct)) purely for plotting — it is only ever
-  // labelled in %, never as a dollar amount.
+  // Material external cash flow on this day (deposit > 0, withdrawal < 0).
+  // Undefined on normal trading days; drives chart dot markers + tooltip note.
+  materialFlow?: number;
+  // Raw net cash flow on this day (used to keep benchmark overlays aligned
+  // when real balances step up/down on deposit/withdrawal days).
+  netFlow?: number;
+  // Exact cumulative Time-Weighted Return fraction from point[0] through this
+  // point (0 on point[0]), kept live on the final point as currentValue ticks.
+  cumReturn?: number;
+  // Benchmark overlay: each fund's plotted dollar value on the chart axis
+  // (for plotting only — never labelled in dollars) and its raw % move for
+  // the tooltip.
   bench?: Record<string, number | undefined>;
+  benchPct?: Record<string, number | undefined>;
 }
 
 // How long a fund's last bar is held past its stamp: one 5-minute bar on 1D;
@@ -151,9 +162,20 @@ function CustomTooltip({ active, payload, overlay }: CustomTooltipProps) {
   if (!active || !payload || !payload.length) return null;
 
   const dataPoint = payload[0].payload;
+  const flowNote = dataPoint.materialFlow !== undefined && (
+    <p className="text-[11px] text-text-secondary mt-1 tabular-nums">
+      {formatChange(dataPoint.materialFlow, true)}{' '}
+      {dataPoint.materialFlow >= 0 ? 'added' : 'withdrawn'}
+    </p>
+  );
 
   if (overlay) {
-    const ownPct = dataPoint.value / overlay.base - 1;
+    // Prefer exact TWR cumReturn when present (30D actual history) so deposits
+    // or withdrawals never distort the tooltip % or benchmark spread.
+    const ownPct =
+      typeof dataPoint.cumReturn === 'number'
+        ? dataPoint.cumReturn
+        : dataPoint.value / overlay.base - 1;
     return (
       <div className="bg-card border border-border rounded-lg px-3 py-2 shadow-xl min-w-44">
         <p className="text-text-secondary text-xs mb-1">{dataPoint.formattedDate}</p>
@@ -161,10 +183,12 @@ function CustomTooltip({ active, payload, overlay }: CustomTooltipProps) {
           <span>{formatCurrency(dataPoint.value)}</span>
           <span className="text-text-secondary font-normal text-xs self-center">{formatPct(ownPct)}</span>
         </div>
+        {flowNote}
         {overlay.series.map(({ symbol, color }) => {
           const benchValue = dataPoint.bench?.[symbol];
           if (benchValue === undefined) return null;
-          const benchPct = benchValue / overlay.base - 1;
+          const benchPct =
+            dataPoint.benchPct?.[symbol] ?? (benchValue / overlay.base - 1);
           const gap = ownPct - benchPct;
           return (
             <div key={symbol} className="flex justify-between gap-4 text-xs mt-1">
@@ -186,6 +210,7 @@ function CustomTooltip({ active, payload, overlay }: CustomTooltipProps) {
       <p className="text-sm text-text-primary font-semibold">
         {formatCurrency(payload[0].value)}
       </p>
+      {flowNote}
     </div>
   );
 }
@@ -232,6 +257,9 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
 
     let points: ChartDataPoint[];
 
+    const isFlowAdjusted30D =
+      chartView !== '1D' && typeof data[data.length - 1]?.actualValue === 'number';
+
     if (chartView === '1D') {
       // Intraday: use all data points, format as time
       points = data.map((point): ChartDataPoint => ({
@@ -241,59 +269,106 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
         value: point.value,
       }));
     } else {
-      // 30D: Filter to last 30 days, format as date
-      const cutoffDate = new Date();
-      cutoffDate.setDate(cutoffDate.getDate() - 30);
-      const cutoffDateStr = `${cutoffDate.getFullYear()}-${String(cutoffDate.getMonth() + 1).padStart(2, '0')}-${String(cutoffDate.getDate()).padStart(2, '0')}`;
+      // 30D: Flow-adjusted series are already windowed by the server (30 days,
+      // or since portfolio creation for newer portfolios), so keep every point
+      // to guarantee chart[0] matches the headline and benchmark anchor. Only
+      // apply the client-clock 30-day filter to legacy snapshots.
+      let sourceData = data;
+      if (!isFlowAdjusted30D) {
+        const cutoffDate = new Date();
+        cutoffDate.setDate(cutoffDate.getDate() - 30);
+        const cutoffDateStr = `${cutoffDate.getFullYear()}-${String(cutoffDate.getMonth() + 1).padStart(2, '0')}-${String(cutoffDate.getDate()).padStart(2, '0')}`;
+        sourceData = data.filter((point) => point.date >= cutoffDateStr);
+      }
 
-      const filteredData = data.filter((point) => point.date >= cutoffDateStr);
-
-      points = filteredData.map((point): ChartDataPoint => {
+      points = sourceData.map((point, i): ChartDataPoint => {
         // Parse date as local date components (not UTC) to avoid timezone shift
         const [year, month, day] = point.date.split('-').map(Number);
         const timestamp = new Date(year, month - 1, day).getTime();
+        const flow = typeof point.netFlow === 'number' ? point.netFlow : undefined;
+        // User-initiated cash flow (omits split-induced drops/fixes so split
+        // days aren't mislabelled as withdrawals/deposits).
+        const userFlow = typeof point.cashFlow === 'number' ? point.cashFlow : flow;
+        const prevVal = i > 0 ? Math.abs(sourceData[i - 1].value) : 0;
+        // Mark days with a meaningful deposit/withdrawal (≥$100 and ≥0.5% of
+        // prior balance) so rounding noise on pure stock swaps stays unmarked.
+        const materialFlow =
+          i > 0 && userFlow !== undefined && Math.abs(userFlow) >= Math.max(100, prevVal * 0.005)
+            ? userFlow
+            : undefined;
         return {
           date: point.date,
           timestamp,
           formattedDate: formatChartDate(point.date),
           value: point.value,
+          ...(flow !== undefined && { netFlow: flow }),
+          ...(materialFlow !== undefined && { materialFlow }),
+          ...(typeof point.cumReturn === 'number' && { cumReturn: point.cumReturn }),
         };
       });
     }
 
-    // For 30D view, add today's point with currentValue to ensure chart ends at correct date
+    // For 30D view, keep the final point synced with live currentValue.
+    // Flow-adjusted series already end on the active trading session (e.g.
+    // Friday on weekends), so update that last point in place (including live
+    // cumulative TWR) rather than appending a synthetic weekend point. Legacy
+    // snapshots keep the old append-today behavior.
     if (currentValue !== undefined && Number.isFinite(currentValue) && points.length > 0 && chartView !== '1D') {
-      const today = new Date();
-      const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
       const lastPoint = points[points.length - 1];
-
-      // Only add new point if last point is not already today
-      if (lastPoint.date !== todayStr) {
-        // Use local midnight for consistency with other data points
-        const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-        points.push({
-          date: todayStr,
-          timestamp: todayMidnight,
-          formattedDate: formatChartDate(todayStr),
-          value: currentValue,
-        });
-      } else {
-        // Update existing today point's value
+      if (isFlowAdjusted30D) {
+        const liveCumReturn = computeLiveCumReturn(data, currentValue) ?? lastPoint.cumReturn;
         points[points.length - 1] = {
           ...lastPoint,
           value: currentValue,
+          ...(liveCumReturn !== undefined && { cumReturn: liveCumReturn }),
         };
+      } else {
+        const today = new Date();
+        const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+        if (lastPoint.date !== todayStr) {
+          const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+          points.push({
+            date: todayStr,
+            timestamp: todayMidnight,
+            formattedDate: formatChartDate(todayStr),
+            value: currentValue,
+          });
+        } else {
+          points[points.length - 1] = {
+            ...lastPoint,
+            value: currentValue,
+          };
+        }
       }
     }
 
     return points;
   }, [data, chartView, currentValue]);
 
-  // 1D measures every move from the previous close; 30D from the window's
-  // first day (the same anchor as the 30D headline), each fund rebased to its
-  // close on that day.
+  const hasMaterialFlows = chartView !== '1D' && baseChartData.some((p) => p.materialFlow !== undefined);
+  const hasDeposits = hasMaterialFlows && baseChartData.some((p) => (p.materialFlow ?? 0) > 0);
+  const hasWithdrawals = hasMaterialFlows && baseChartData.some((p) => (p.materialFlow ?? 0) < 0);
+  // Any non-market balance step (including unfixed split drops) means the
+  // benchmark line must simulate netFlow and the right-hand % axis can't share
+  // a single linear scale with the dollar axis.
+  const hasAnyStepFlow =
+    hasMaterialFlows
+    || (chartView !== '1D' && baseChartData.some((p, i) => {
+      if (i === 0 || typeof p.netFlow !== 'number') return false;
+      const prevVal = Math.abs(baseChartData[i - 1].value);
+      return Math.abs(p.netFlow) >= Math.max(100, prevVal * 0.005);
+    }));
+
+  // 1D measures every move from the previous close; 30D rebases each benchmark
+  // fund to its close on the window's first day (matching the 30D window start).
+  // When deposits/withdrawals occurred on 30D, benchmarks simulate the same
+  // cash flows onto the portfolio's real dollar scale so a deposit never makes
+  // the portfolio line visually jump ahead of VOO/QQQ.
   const overlayBase = chartView === '1D' ? previousCloseValue ?? null : baseChartData[0]?.value ?? null;
   const overlayActive = !!benchmarks?.length && overlayBase != null && overlayBase > 0;
+  // A single linear right-hand % axis only aligns with the left dollar axis
+  // when there are no step jumps from deposits/withdrawals or splits.
+  const showPctAxis = overlayActive && !hasAnyStepFlow;
 
   const chartData = useMemo(() => {
     if (!overlayActive || baseChartData.length === 0) return baseChartData;
@@ -302,16 +377,47 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
       base: chartView === '1D'
         ? series.previousClose ?? undefined
         : benchmarkCloseAt(series.points, baseChartData[0].timestamp, chartView),
+      simVal: overlayBase!,
+      prevClose: chartView === '1D'
+        ? series.previousClose ?? undefined
+        : benchmarkCloseAt(series.points, baseChartData[0].timestamp, chartView),
     }));
-    return baseChartData.map((point) => {
+    return baseChartData.map((point, idx) => {
       const bench: Record<string, number | undefined> = {};
-      for (const { series, base } of funds) {
-        const close = base ? benchmarkCloseAt(series.points, point.timestamp, chartView) : undefined;
-        bench[series.symbol] = close === undefined ? undefined : overlayBase! * (close / base!);
+      const benchPct: Record<string, number | undefined> = {};
+      const flow = idx > 0 ? (point.netFlow ?? 0) : 0;
+      for (const fund of funds) {
+        const close = fund.base ? benchmarkCloseAt(fund.series.points, point.timestamp, chartView) : undefined;
+        if (close === undefined || !fund.base) {
+          bench[fund.series.symbol] = undefined;
+          benchPct[fund.series.symbol] = undefined;
+          continue;
+        }
+        benchPct[fund.series.symbol] = close / fund.base - 1;
+        if (!hasAnyStepFlow) {
+          bench[fund.series.symbol] = overlayBase! * (close / fund.base);
+        } else if (idx === 0) {
+          fund.simVal = overlayBase!;
+          fund.prevClose = close;
+          bench[fund.series.symbol] = fund.simVal;
+        } else {
+          const stepRet = fund.prevClose && fund.prevClose > 0 ? (close - fund.prevClose) / fund.prevClose : 0;
+          const afterMove = fund.simVal * (1 + stepRet);
+          if (flow >= 0 || afterMove + flow > 0) {
+            fund.simVal = afterMove + flow;
+          } else {
+            // Withdrawal exceeds simulated fund balance: scale proportionally
+            // to keep the benchmark curve positive.
+            const preWithdrawalPortfolio = Math.max(point.value - flow, 1);
+            fund.simVal = Math.max(afterMove * (Math.max(point.value, 0) / preWithdrawalPortfolio), 1);
+          }
+          fund.prevClose = close;
+          bench[fund.series.symbol] = fund.simVal;
+        }
       }
-      return { ...point, bench };
+      return { ...point, bench, benchPct };
     });
-  }, [baseChartData, chartView, overlayActive, overlayBase, benchmarks]);
+  }, [baseChartData, chartView, overlayActive, overlayBase, benchmarks, hasAnyStepFlow]);
 
   // Colors follow the fund's slot in the viewer's pick (BenchmarksContext).
   const overlaySeries = overlayActive
@@ -366,9 +472,11 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
   // Overlay: gridline ticks at round % moves from the overlay base, shared
   // by both axes — the left labels them in dollars, the right in %. One scale,
   // two labelings, so a fund line above yours always means it's up more.
+  // Omitted on 30D charts with material cash flows where real dollar heights
+  // include deposits/withdrawals.
   let overlayTicks: number[] | undefined;
   let overlayTickStep: number | undefined; // in dollars
-  if (overlayActive) {
+  if (showPctAxis) {
     const prev = overlayBase!;
     const lowPct = ((minValue - padding) / prev - 1) * 100;
     const highPct = ((maxValue + padding) / prev - 1) * 100;
@@ -532,7 +640,7 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
                   }}
                   width={isMobile ? 48 : 58}
                 />
-                {overlayActive && (
+                {showPctAxis && (
                   <YAxis
                     yAxisId="pct"
                     orientation="right"
@@ -547,16 +655,16 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
                     width={isMobile ? 36 : 48}
                   />
                 )}
-                {overlayActive && (
+                {showPctAxis && (
                   <ReferenceLine y={overlayBase!} stroke="#94a3b8" strokeOpacity={0.5} strokeDasharray="3 4" />
                 )}
                 <Tooltip content={<CustomTooltip overlay={overlayActive ? { base: overlayBase!, series: overlaySeries } : null} />} />
                 {overlaySeries.map(({ symbol, color }) => (
                   <Line
                     key={symbol}
-                    // Same domain as the dollar axis; recharts only draws an
-                    // axis that has a series attached.
-                    yAxisId="pct"
+                    // Same domain as the dollar axis; bind to `pct` only when
+                    // the right-hand % axis is mounted.
+                    yAxisId={showPctAxis ? 'pct' : undefined}
                     type="monotone"
                     dataKey={(d: ChartDataPoint) => d.bench?.[symbol]}
                     stroke={color}
@@ -571,7 +679,24 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
                   dataKey="value"
                   stroke="#3b82f6"
                   strokeWidth={2}
-                  dot={false}
+                  dot={hasMaterialFlows ? (props: { cx?: number; cy?: number; payload?: ChartDataPoint; index?: number }) => {
+                    const { cx, cy, payload, index } = props;
+                    if (cx == null || cy == null || payload?.materialFlow === undefined) {
+                      return <g key={`empty-${index ?? cx}`} />;
+                    }
+                    const color = payload.materialFlow >= 0 ? '#10b981' : '#f59e0b';
+                    return (
+                      <circle
+                        key={`flow-${payload.date}`}
+                        cx={cx}
+                        cy={cy}
+                        r={3.5}
+                        fill="var(--color-card)"
+                        stroke={color}
+                        strokeWidth={2}
+                      />
+                    );
+                  } : false}
                   name="Portfolio"
                 />
                 {overlayActive && (
@@ -598,6 +723,22 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
                 <span className="w-2 h-2 rounded-full bg-rose-500/90" />
                 AH
               </span>
+            </div>
+          )}
+          {hasMaterialFlows && (
+            <div className="flex items-center gap-2.5 pt-1 pl-1 text-[10px] text-text-secondary">
+              {hasDeposits && (
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full border-2 border-emerald-500 bg-card" />
+                  Deposit
+                </span>
+              )}
+              {hasWithdrawals && (
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full border-2 border-amber-500 bg-card" />
+                  Withdrawal
+                </span>
+              )}
             </div>
           )}
         </div>

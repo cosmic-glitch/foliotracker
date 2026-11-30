@@ -4,6 +4,7 @@ import type { PortfolioData, MarketStatus, BenchmarkData, HistoricalDataPoint, B
 import { isLiveMarketSession } from '../lib/market-hours';
 import { useExtendedHours } from '../context/ExtendedHoursContext';
 import { useTimeframe, type Timeframe } from '../context/TimeframeContext';
+import { computeThirtyDayMetrics } from '../utils/thirtyDay';
 
 export type ChartView = '1D' | '30D';
 
@@ -330,6 +331,8 @@ export function usePortfolioData(
         previousCloseValue: 0,
         totalThirtyDayChange: null,
         totalThirtyDayChangePercent: null,
+        thirtyDayWindowStart: null,
+        thirtyDayWindowEnd: null,
         totalGain: null,
         totalGainPercent: p.totalGainPercent,
         holdings,
@@ -379,13 +382,13 @@ export function usePortfolioData(
         const dayChange = value - b.dayBaseValue - b.dayFlow;
         // The ticker's own move; the $ figure above is trade-aware.
         const dayChangePercent = h.previousClose > 0 ? ((regPrice - h.previousClose) / h.previousClose) * 100 : 0;
-        // Recompute 30D off the regular-hours close, using the per-ticker
-        // anchor the server included. Without this, 30D figures would still
-        // reflect the extended-hours endpoint and disagree slightly with
-        // the regular-hours dollar total above.
+        // Recompute 30D off the regular-hours close. The $ figure is trade-aware
+        // (snapshot's extended-hours thirtyDayChange minus today's extended-vs-
+        // regular price delta, which also stays exact for legacy snapshots); the
+        // % figure is the ticker's own 30D price move from its anchor close.
         const anchor = h.thirtyDayAnchorPrice;
-        const thirtyDayChange = anchor != null && anchor > 0
-          ? h.shares * (regPrice - anchor)
+        const thirtyDayChange = h.thirtyDayChange != null
+          ? h.thirtyDayChange - (h.value - value)
           : null;
         const thirtyDayChangePercent = anchor != null && anchor > 0
           ? ((regPrice - anchor) / anchor) * 100
@@ -434,18 +437,13 @@ export function usePortfolioData(
       }
     }
 
-    // 30D headline figures, anchored on the oldest point in the 30D series.
-    // The history query is gated by `chartView === '30D'`, so this is null in
-    // 1D mode (the headline doesn't need it) and during the brief load when
-    // the user first flips to 30D. Mirrors api/portfolios.ts's anchor math.
-    const thirtyDayAnchor = historyQuery.data?.data?.[0]?.value ?? null;
-    const hasThirtyDayAnchor = thirtyDayAnchor != null && thirtyDayAnchor > 0;
-    const totalThirtyDayChange = hasThirtyDayAnchor
-      ? displayTotalValue - thirtyDayAnchor
-      : null;
-    const totalThirtyDayChangePercent = hasThirtyDayAnchor
-      ? ((displayTotalValue - thirtyDayAnchor) / thirtyDayAnchor) * 100
-      : null;
+    // 30D headline figures from the flow-adjusted actual-history series
+    // (mirrors api/portfolios.ts). The history query is gated by
+    // `chartView === '30D'`, so this is null in 1D mode and during the brief
+    // load when the user first flips to 30D.
+    const thirtyDay = computeThirtyDayMetrics(historyQuery.data?.data, displayTotalValue);
+    const totalThirtyDayChange = thirtyDay.change;
+    const totalThirtyDayChangePercent = thirtyDay.changePercent;
 
     return {
       portfolioId: p.portfolioId,
@@ -456,6 +454,8 @@ export function usePortfolioData(
       previousCloseValue,
       totalThirtyDayChange,
       totalThirtyDayChangePercent,
+      thirtyDayWindowStart: thirtyDay.windowStart,
+      thirtyDayWindowEnd: thirtyDay.windowEnd,
       totalGain: p.totalGain,
       totalGainPercent: p.totalGainPercent,
       holdings,

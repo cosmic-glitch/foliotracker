@@ -304,6 +304,8 @@ function App() {
                   dayChangePercent={data.totalDayChangePercent}
                   thirtyDayChange={data.totalThirtyDayChange}
                   thirtyDayChangePercent={data.totalThirtyDayChangePercent}
+                  thirtyDayWindowStart={data.thirtyDayWindowStart}
+                  thirtyDayWindowEnd={data.thirtyDayWindowEnd}
                   totalGain={data.totalGain}
                   totalGainPercent={data.totalGainPercent}
                   peakPotentialValue={Math.max(

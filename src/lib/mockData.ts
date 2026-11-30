@@ -197,6 +197,8 @@ export function getMockPortfolioData(): PortfolioData {
     previousCloseValue: totalValue - totalDayChange,
     totalThirtyDayChange: null,
     totalThirtyDayChangePercent: null,
+    thirtyDayWindowStart: null,
+    thirtyDayWindowEnd: null,
     totalGain: null, // Mock data doesn't have cost basis
     totalGainPercent: null,
     holdings,

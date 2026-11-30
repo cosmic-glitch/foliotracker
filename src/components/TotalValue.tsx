@@ -12,11 +12,40 @@ interface TotalValueProps {
   // portfolio has no historical anchor yet.
   thirtyDayChange: number | null;
   thirtyDayChangePercent: number | null;
+  // Actual start/end dates ('YYYY-MM-DD') of the 30D window; when a portfolio
+  // has <30 days of recorded history, the card labels it "since Nov 20" instead
+  // of "past 30 days".
+  thirtyDayWindowStart?: string | null;
+  thirtyDayWindowEnd?: string | null;
   totalGain: number | null;
   totalGainPercent: number | null;
   peakPotentialValue: number;
   // Drives which change pair (today vs past 30 days) drives the right-hand card.
   timeframe: Timeframe;
+}
+
+const DAY_MS = 86_400_000;
+// A full 30-calendar-day window can start 26–30 days back once weekends or a
+// 3-day holiday fall on the cutoff. Shorter spans mean the portfolio itself is
+// newer than 30 days.
+const FULL_30D_MIN_SPAN_DAYS = 26;
+
+function formatThirtyDayLabel(
+  start: string | null | undefined,
+  end: string | null | undefined,
+): string {
+  if (!start || !end) return 'past 30 days';
+  const startMs = Date.parse(`${start}T12:00:00Z`);
+  const endMs = Date.parse(`${end}T12:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return 'past 30 days';
+  const spanDays = Math.round((endMs - startMs) / DAY_MS);
+  if (spanDays >= FULL_30D_MIN_SPAN_DAYS) return 'past 30 days';
+  const shortDate = new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(startMs));
+  return `since ${shortDate}`;
 }
 
 export function TotalValue({
@@ -25,6 +54,8 @@ export function TotalValue({
   dayChangePercent,
   thirtyDayChange,
   thirtyDayChangePercent,
+  thirtyDayWindowStart,
+  thirtyDayWindowEnd,
   totalGain,
   totalGainPercent,
   peakPotentialValue,
@@ -35,7 +66,10 @@ export function TotalValue({
   const activeChange = timeframe === '30d' ? thirtyDayChange : dayChange;
   const activeChangePercent =
     timeframe === '30d' ? thirtyDayChangePercent : dayChangePercent;
-  const activeLabel = timeframe === '30d' ? 'past 30 days' : 'today';
+  const activeLabel =
+    timeframe === '30d'
+      ? formatThirtyDayLabel(thirtyDayWindowStart, thirtyDayWindowEnd)
+      : 'today';
   const hasActiveChange = activeChange !== null && activeChangePercent !== null;
 
   const isPositive = hasActiveChange ? activeChange! >= 0 : true;

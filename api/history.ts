@@ -1,11 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getPortfolio, getPortfolioSnapshot, getPortfolioDailyValues, authenticateRequest, isAllowedViewer, getShareLinkByToken, isShareLinkValid, type ShareLinkMode } from './_lib/db.js';
+import { getPortfolio, getPortfolioSnapshot, getPortfolioDailyValues, authenticateRequest, isAllowedViewer, getShareLinkByToken, isShareLinkValid, type ShareLinkMode, type HistoryDataPoint } from './_lib/db.js';
 import { getSnapshotFromRedis, getPortfolioFromRedis, setPortfolioInRedis, type CachedPortfolio } from './_lib/redis.js';
-
-interface HistoricalDataPoint {
-  date: string;
-  value: number;
-}
 
 interface BenchmarkHistoryPoint {
   date: string;
@@ -13,8 +8,8 @@ interface BenchmarkHistoryPoint {
 }
 
 interface HistoryResponse {
-  data: HistoricalDataPoint[];
-  regularData?: HistoricalDataPoint[];
+  data: HistoryDataPoint[];
+  regularData?: HistoryDataPoint[];
   benchmark: BenchmarkHistoryPoint[];
   lastUpdated: string;
   isStale: boolean;
@@ -169,10 +164,10 @@ export default async function handler(
     }
 
     // Return pre-computed chart data based on interval
-    let data: HistoricalDataPoint[] = [];
+    let data: HistoryDataPoint[] = [];
     let benchmark: BenchmarkHistoryPoint[] = [];
 
-    let regularData: HistoricalDataPoint[] | undefined;
+    let regularData: HistoryDataPoint[] | undefined;
 
     if (interval === '1m') {
       // Intraday data

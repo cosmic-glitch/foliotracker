@@ -27,6 +27,7 @@ import {
 import { getSymbolInfo, getQuote } from './_lib/yahoo.js';
 import { refreshPortfolioSnapshot } from './_lib/snapshot.js';
 import { dayTotals } from './_lib/day-flows.js';
+import { computeThirtyDayMetrics } from './_lib/thirty-day.js';
 import { isMarketOpen } from './_lib/cache.js';
 import {
   getAllSnapshotsFromRedis,
@@ -850,26 +851,22 @@ export default async function handler(
           // NAV not repriced). FE renders "—" and drops it from "Top today".
           const dayChangeUnknown = snapshot ? isDayChangeUnknown(snapshot) : false;
 
-          // 30D figures, anchored on the first datapoint of history_30d_json
-          // (the oldest day we have stored, ~30 trading days back). Null
-          // anchor → null change/% so the FE can render "—" instead of
-          // pretending zero. Two flavors mirror 1D: extended-hours-aware and
-          // regular-session-only.
-          const thirtyDayAnchor = snapshot?.history_30d_json?.[0]?.value ?? null;
-          const thirtyDayWindowStart = snapshot?.history_30d_json?.[0]?.date ?? null;
-          const hasThirtyDayAnchor = snapshot != null && thirtyDayAnchor != null && thirtyDayAnchor > 0;
-          const thirtyDayChange = hasThirtyDayAnchor
-            ? snapshot!.total_value - thirtyDayAnchor!
-            : null;
-          const thirtyDayChangePercent = hasThirtyDayAnchor
-            ? ((snapshot!.total_value - thirtyDayAnchor!) / thirtyDayAnchor!) * 100
-            : null;
-          const regularThirtyDayChange = hasThirtyDayAnchor
-            ? regularTotalValue - thirtyDayAnchor!
-            : null;
-          const regularThirtyDayChangePercent = hasThirtyDayAnchor
-            ? ((regularTotalValue - thirtyDayAnchor!) / thirtyDayAnchor!) * 100
-            : null;
+          // 30D figures from the flow-adjusted actual-history series
+          // (api/_lib/thirty-day.ts): dollar gain strips deposits/withdrawals,
+          // % is Time-Weighted Return (apples-to-apples for the leaderboard).
+          // Null when no prior recorded day exists yet (brand-new portfolio) so
+          // the FE renders "—" and omits it from the ranking.
+          const ext30d = snapshot
+            ? computeThirtyDayMetrics(snapshot.history_30d_json, snapshot.total_value)
+            : { change: null, changePercent: null, windowStart: null };
+          const reg30d = snapshot
+            ? computeThirtyDayMetrics(snapshot.history_30d_json, regularTotalValue)
+            : { change: null, changePercent: null, windowStart: null };
+          const thirtyDayWindowStart = ext30d.windowStart;
+          const thirtyDayChange = ext30d.change;
+          const thirtyDayChangePercent = ext30d.changePercent;
+          const regularThirtyDayChange = reg30d.change;
+          const regularThirtyDayChangePercent = reg30d.changePercent;
 
           if (hideAllValues) {
             return {

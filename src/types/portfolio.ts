@@ -68,6 +68,15 @@ export interface ClosedTodayLine {
 export interface HistoricalDataPoint {
   date: string;
   value: number;
+  // Flow-adjusted 30D fields (api/_lib/thirty-day.ts). Absent on 1D points
+  // and snapshots written before actual-history 30D shipped.
+  actualValue?: number;
+  netFlow?: number;
+  flowWeighted?: number;
+  cumReturn?: number;
+  // User-initiated cash flow excluding stock-split adjustments (omitted when
+  // equal to netFlow); drives Deposit/Withdrawal markers on PerformanceChart.
+  cashFlow?: number;
 }
 
 export interface BenchmarkHistoryPoint {
@@ -93,12 +102,16 @@ export interface PortfolioData {
   // in/out today (so a deposit doesn't read as a gain on the chart).
   // totalValue − previousCloseValue = totalDayChange.
   previousCloseValue: number;
-  // 30D headline change against the oldest point in the active 30D series.
-  // Null while the 30D history is loading or when no anchor is available
-  // (brand-new portfolio with no historical data). Mirrors the per-portfolio
-  // figures the landing-page list endpoint computes off `history_30d_json[0]`.
+  // Flow-adjusted 30D headline figures (market P&L in $, TWR in %), built from
+  // actual portfolio_daily_values + today's live state. Null while the 30D
+  // history is loading or when no prior recorded day exists yet (brand-new
+  // portfolio). Mirrors api/portfolios.ts via computeThirtyDayMetrics.
   totalThirtyDayChange: number | null;
   totalThirtyDayChangePercent: number | null;
+  // First and last dates ('YYYY-MM-DD') of the active 30D window, so TotalValue
+  // can show "since Nov 20" for portfolios with <30 days of recorded history.
+  thirtyDayWindowStart?: string | null;
+  thirtyDayWindowEnd?: string | null;
   totalGain: number | null;
   totalGainPercent: number | null;
   holdings: Holding[];

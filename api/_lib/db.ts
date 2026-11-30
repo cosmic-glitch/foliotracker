@@ -1240,6 +1240,15 @@ export interface SnapshotHolding {
 export interface HistoryDataPoint {
   date: string;
   value: number;
+  // Flow-adjusted 30D fields (api/_lib/thirty-day.ts). Absent on 1D intraday
+  // points and snapshots written before actual-history 30D shipped.
+  actualValue?: number;
+  netFlow?: number;
+  flowWeighted?: number;
+  cumReturn?: number;
+  // User-initiated cash flow (deposits/withdrawals) excluding stock-split
+  // adjustments. Omitted when equal to netFlow; drives chart flow markers.
+  cashFlow?: number;
 }
 
 export interface BenchmarkDataPoint {
@@ -1363,6 +1372,83 @@ export async function getPortfolioDailyValues(portfolioId: string): Promise<DbPo
     if (data.length < PAGE_SIZE) break;
   }
   return rows;
+}
+
+// Recent daily values across all portfolios (or one), grouped by portfolio_id
+// in ascending date order. Used by snapshot refresh to build the 30D view from
+// actual recorded balances rather than back-projecting current shares.
+export async function getRecentPortfolioDailyValues(
+  sinceDate: string,
+  portfolioId?: string,
+): Promise<Map<string, DbPortfolioDailyValue[]>> {
+  const out = new Map<string, DbPortfolioDailyValue[]>();
+  const PAGE_SIZE = 1000;
+  try {
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      let query = supabase
+        .from('portfolio_daily_values')
+        .select('portfolio_id, date, total_value, holdings, source')
+        .gte('date', sinceDate)
+        .order('date', { ascending: true })
+        .order('portfolio_id', { ascending: true })
+        .range(offset, offset + PAGE_SIZE - 1);
+      if (portfolioId) query = query.eq('portfolio_id', portfolioId.toLowerCase());
+      const { data, error } = await query;
+      if (error) throw error;
+      if (!data || data.length === 0) break;
+      for (const r of data) {
+        const row: DbPortfolioDailyValue = {
+          portfolio_id: r.portfolio_id,
+          date: r.date,
+          total_value: Number(r.total_value),
+          holdings: (r.holdings || []) as DailyValueHolding[],
+          source: r.source as DailyValueSource,
+        };
+        const list = out.get(row.portfolio_id) ?? [];
+        list.push(row);
+        out.set(row.portfolio_id, list);
+      }
+      if (data.length < PAGE_SIZE) break;
+    }
+  } catch (e) {
+    console.warn('[daily-values] could not read recent portfolio_daily_values:', e);
+  }
+  return out;
+}
+
+// Recent holdings_history rows across all portfolios (or one), ordered
+// ascending by recorded_at. Best-effort: a read error degrades to diff-only
+// close-priced flows in thirty-day.ts rather than failing snapshot refresh.
+export async function getRecentHoldingsEdits(
+  sinceIso: string,
+  portfolioId?: string,
+): Promise<Map<string, DbHoldingsHistory[]>> {
+  const out = new Map<string, DbHoldingsHistory[]>();
+  const PAGE_SIZE = 1000;
+  try {
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      let query = supabase
+        .from('holdings_history')
+        .select('*')
+        .gte('recorded_at', sinceIso)
+        .order('recorded_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(offset, offset + PAGE_SIZE - 1);
+      if (portfolioId) query = query.eq('portfolio_id', portfolioId.toLowerCase());
+      const { data, error } = await query;
+      if (error) throw error;
+      if (!data || data.length === 0) break;
+      for (const row of data as DbHoldingsHistory[]) {
+        const list = out.get(row.portfolio_id) ?? [];
+        list.push(row);
+        out.set(row.portfolio_id, list);
+      }
+      if (data.length < PAGE_SIZE) break;
+    }
+  } catch (e) {
+    console.warn('[thirty-day] could not read recent holdings_history; falling back to close-priced diffs:', e);
+  }
+  return out;
 }
 
 export async function recordSnapshotError(portfolioId: string, errorMessage: string): Promise<void> {

@@ -17,11 +17,13 @@ import {
   getAllPortfolioSnapshots,
   getPortfolioSnapshot,
   upsertPortfolioDailyValues,
+  getRecentPortfolioDailyValues,
+  getRecentHoldingsEdits,
   type DbPortfolioDailyValue,
   type DbHoldingsHistory,
 } from './db.js';
 import { getMultipleQuotes, getHistoricalData } from './yahoo.js';
-import { getCurrentTradingSessionRange, getMarketStatus, isLiveMarketSession, isDailyNavStale, createETDate, getDailyValueRecordDate } from './cache.js';
+import { getCurrentTradingSessionRange, getMarketStatus, isLiveMarketSession, isDailyNavStale, createETDate, getDailyValueRecordDate, previousTradingDateKey, shiftDateKey } from './cache.js';
 import { setSnapshotInRedis, setPricesInRedis } from './redis.js';
 import {
   closedTodayTickers,
@@ -35,6 +37,12 @@ import {
   type DayFlowFields,
   type TradeWindow,
 } from './day-flows.js';
+import {
+  collectRemovedWindowTickers,
+  computeActual30DHistory,
+  getThirtyDayCutoffDate,
+  needsHistoricalRefresh,
+} from './thirty-day.js';
 
 const BENCHMARK_TICKER = 'SPY';
 
@@ -146,20 +154,23 @@ async function fetchFundamentals(tickers: string[]): Promise<Map<string, DbFunda
   return cached;
 }
 
-// Resolve the oldest available close for a ticker — the 30D anchor used to
-// compute per-holding 30D change in HoldingsTable. The 30D portfolio chart
-// uses the same dataset (history_30d_json[0].value), so anchors are aligned.
+// Resolve the oldest close within the 30-calendar-day window for a ticker —
+// the 30D anchor used to compute per-holding 30D change in HoldingsTable.
+// Aligning on `cutoffDate` matches the 30-day portfolio window.
 function resolveThirtyDayAnchor(
   ticker: string,
   historicalPrices: Map<string, Map<string, number>>,
+  cutoffDate?: string,
 ): number | null {
   const tickerPrices = historicalPrices.get(ticker);
   if (!tickerPrices || tickerPrices.size === 0) return null;
   // Map iteration order isn't guaranteed for date strings inserted in
-  // arbitrary order; sort to find the oldest.
+  // arbitrary order; sort to find the oldest close in the window.
   const sortedDates = Array.from(tickerPrices.keys()).sort();
-  const oldest = sortedDates[0];
-  const price = tickerPrices.get(oldest);
+  const anchorDate =
+    (cutoffDate ? sortedDates.find((d) => d >= cutoffDate) : undefined)
+    ?? sortedDates[0];
+  const price = tickerPrices.get(anchorDate);
   return price != null && price > 0 ? price : null;
 }
 
@@ -173,12 +184,13 @@ function computeHoldings(
   // fundamentals.week_52_high (companiesmarketcap.org), which has been observed
   // to return pre-split values that wildly inflate peak-potential totals.
   yahoo52WeekHighs: Map<string, number> = new Map(),
-  // 30D close-price history per ticker; oldest entry is each ticker's 30D
-  // anchor. Empty map → 30D fields fall to null on each holding.
+  // 30D close-price history per ticker; oldest entry in the 30D window is each
+  // ticker's 30D anchor. Empty map → 30D fields fall to null on each holding.
   historicalPrices: Map<string, Map<string, number>> = new Map(),
   // Today's edits (see day-flows.ts). Empty → every holding counts as held
   // since the previous close.
   dayEdits: Map<string, DayEdits> = new Map(),
+  thirtyDayCutoffDate?: string,
 ): { holdings: SnapshotHolding[]; totalValue: number; totalGain: number | null; totalGainPercent: number | null } {
   const holdings: SnapshotHolding[] = [];
   let totalValue = 0;
@@ -308,9 +320,9 @@ function computeHoldings(
       const regPrice = regularPrices?.get(holding.ticker);
 
       // 30D per-holding figures. Anchor = oldest close in this ticker's 30D
-      // series. Null when the ticker has no historical data yet (brand-new
+      // window. Null when the ticker has no historical data yet (brand-new
       // addition); HoldingsTable renders "—" in that case.
-      const thirtyDayAnchorPrice = resolveThirtyDayAnchor(holding.ticker, historicalPrices);
+      const thirtyDayAnchorPrice = resolveThirtyDayAnchor(holding.ticker, historicalPrices, thirtyDayCutoffDate);
       const thirtyDayChange = thirtyDayAnchorPrice != null
         ? holding.shares * (price.currentPrice - thirtyDayAnchorPrice)
         : null;
@@ -447,60 +459,6 @@ function portfolioDayEdits(
   return heldBefore ? edits : new Map();
 }
 
-
-// Compute 30D historical portfolio values
-async function compute30DHistory(
-  dbHoldings: DbHolding[],
-  historicalPrices: Map<string, Map<string, number>>
-): Promise<HistoryDataPoint[]> {
-  const tradeableHoldings = dbHoldings.filter((h) => !h.is_static);
-  const staticHoldings = dbHoldings.filter((h) => h.is_static);
-
-  // Calculate static value
-  let staticValue = 0;
-  for (const holding of staticHoldings) {
-    staticValue += holding.static_value ?? 0;
-  }
-
-  // Get all unique dates
-  const allDates = new Set<string>();
-  for (const tickerPrices of historicalPrices.values()) {
-    for (const date of tickerPrices.keys()) {
-      allDates.add(date);
-    }
-  }
-
-  const sortedDates = Array.from(allDates).sort();
-  const history: HistoryDataPoint[] = [];
-
-  for (const date of sortedDates) {
-    let totalValue = staticValue;
-
-    for (const holding of tradeableHoldings) {
-      const tickerPrices = historicalPrices.get(holding.ticker);
-      if (tickerPrices) {
-        let price = tickerPrices.get(date);
-        if (!price) {
-          // Find most recent previous price
-          for (const d of sortedDates) {
-            if (d > date) break;
-            const p = tickerPrices.get(d);
-            if (p) price = p;
-          }
-        }
-        if (price) {
-          totalValue += holding.shares * price;
-        }
-      }
-    }
-
-    if (Number.isFinite(totalValue)) {
-      history.push({ date, value: totalValue });
-    }
-  }
-
-  return history.slice(-30);
-}
 
 // Compute 1D intraday history.
 //
@@ -746,14 +704,37 @@ export async function refreshAllSnapshots(): Promise<void> {
   const nonStaticTickers = Array.from(allTickers).filter(t => t !== BENCHMARK_TICKER);
   const fundamentalsMap = await fetchFundamentals(nonStaticTickers);
 
-  // Fetch 30D historical data for all tickers
+  // Fetch 30D historical data for all tickers (plus any tickers completely sold
+  // out during the 30-day window so their exit flows are priced on exit day).
   console.log('Fetching 30D historical data...');
   const today = new Date();
+  const sessionRange = getCurrentTradingSessionRange(today);
+  const tradingDate = sessionRange.tradingDate;
+  const thirtyDayCutoff = getThirtyDayCutoffDate(tradingDate);
+  // Look back a few extra days for holdings_history so edits made on the evening
+  // of the window's first recorded day are included.
+  const recentEditsSinceIso = createETDate(shiftDateKey(thirtyDayCutoff, -5), 0, 0).toISOString();
+
+  const [recentDailyValues, recentHoldingsEdits] = await Promise.all([
+    getRecentPortfolioDailyValues(thirtyDayCutoff),
+    getRecentHoldingsEdits(recentEditsSinceIso),
+  ]);
+
+  const historicalTickerSet = new Set<string>(tickerArray);
+  for (const portfolio of portfolios) {
+    const dv = recentDailyValues.get(portfolio.id) || [];
+    const holdings = allHoldingsMap.get(portfolio.id) || [];
+    for (const t of collectRemovedWindowTickers(dv, tradingDate, holdings)) {
+      historicalTickerSet.add(t);
+    }
+  }
+  const historicalTickerArray = Array.from(historicalTickerSet);
+
   const startDate = new Date();
-  startDate.setDate(startDate.getDate() - 35); // Fetch extra days to ensure we have 30
+  startDate.setDate(startDate.getDate() - 35); // Fetch extra days to cover weekends/holidays
 
   // Get existing daily prices from database
-  const existingPrices = await getDailyPrices(tickerArray, 35);
+  const existingPrices = await getDailyPrices(historicalTickerArray, 35);
   const existingDates = new Map<string, Set<string>>();
   for (const price of existingPrices) {
     if (!existingDates.has(price.ticker)) {
@@ -773,21 +754,16 @@ export async function refreshAllSnapshots(): Promise<void> {
     historicalPrices.get(price.ticker)!.set(price.date, price.close_price);
   }
 
-  // Check which tickers need fresh historical data (more than 1 day old)
+  // Check which tickers need fresh historical data (stale or split-divergent
+  // on the previous trading session's cached close).
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
   const yesterdayStr = yesterday.toISOString().split('T')[0];
+  const prevTradingDate = previousTradingDateKey(tradingDate);
 
-  const tickersToFetch: string[] = [];
-  for (const ticker of tickerArray) {
-    const tickerDates = existingDates.get(ticker) || new Set();
-    const sortedDates = Array.from(tickerDates).sort();
-    const mostRecent = sortedDates[sortedDates.length - 1];
-
-    if (tickerDates.size === 0 || (mostRecent && mostRecent < yesterdayStr)) {
-      tickersToFetch.push(ticker);
-    }
-  }
+  const tickersToFetch = historicalTickerArray.filter((ticker) =>
+    needsHistoricalRefresh(ticker, prevTradingDate, yesterdayStr, existingDates, historicalPrices, priceMap),
+  );
 
   // Fetch missing historical data
   if (tickersToFetch.length > 0) {
@@ -804,11 +780,14 @@ export async function refreshAllSnapshots(): Promise<void> {
       if (!historicalPrices.has(ticker)) {
         historicalPrices.set(ticker, new Map());
       }
-      const tickerDates = existingDates.get(ticker) || new Set();
+      const tickerMap = historicalPrices.get(ticker)!;
 
       for (const point of data) {
-        historicalPrices.get(ticker)!.set(point.date, point.close);
-        if (!tickerDates.has(point.date)) {
+        const prevCached = tickerMap.get(point.date);
+        tickerMap.set(point.date, point.close);
+        // Upsert new dates AND overwrite dates whose split-adjusted close
+        // changed (so pre-split cached rows self-heal automatically).
+        if (prevCached === undefined || Math.abs(prevCached - point.close) > 1e-4) {
           cachePromises.push(upsertDailyPrice(ticker, point.date, point.close));
         }
       }
@@ -824,7 +803,6 @@ export async function refreshAllSnapshots(): Promise<void> {
   // Fetch 1D intraday data for the current/most recent trading session
   const intradayPrices = new Map<string, Array<{ date: string; close: number }>>();
   console.log('Fetching 1D intraday data...');
-  const sessionRange = getCurrentTradingSessionRange(today);
   const intradayEnd = isLiveMarketSession(today) ? today : sessionRange.end;
 
   const intradayPromises = tickerArray.map(async (ticker) => {
@@ -873,7 +851,6 @@ export async function refreshAllSnapshots(): Promise<void> {
   const existingSnapshotMap = new Map(existingSnapshots.map(s => [s.portfolio_id, s]));
 
   // Compute regular session boundaries for filtering 1D data
-  const tradingDate = sessionRange.tradingDate;
   const regularStart = createETDate(tradingDate, 9, 30).getTime();
   const regularEnd = createETDate(tradingDate, 16, 0).getTime();
 
@@ -883,11 +860,29 @@ export async function refreshAllSnapshots(): Promise<void> {
     const holdings = allHoldingsMap.get(portfolio.id) || [];
 
     const dayEdits = portfolioDayEdits(todaysEdits.get(portfolio.id), holdings, tradeWindow, regularPriceMap, intradayPrices);
-    const { holdings: snapshotHoldings, totalValue, totalGain, totalGainPercent } = computeHoldings(holdings, priceMap, fundamentalsMap, regularPriceMap, yahoo52WeekHighMap, historicalPrices, dayEdits);
+    const { holdings: snapshotHoldings, totalValue, totalGain, totalGainPercent } = computeHoldings(holdings, priceMap, fundamentalsMap, regularPriceMap, yahoo52WeekHighMap, historicalPrices, dayEdits, thirtyDayCutoff);
     const closedToday = computeClosedToday(dayEdits, holdings, priceMap);
     const { dayChange: totalDayChange, dayChangePercent: totalDayChangePercent } = dayTotals(snapshotHoldings, closedToday, (h) => h.value);
 
-    const history30d = await compute30DHistory(holdings, historicalPrices);
+    const { points: history30d, holdingChanges: thirtyDayHoldingChanges } = computeActual30DHistory({
+      dailyValues: recentDailyValues.get(portfolio.id) || [],
+      recentEdits: recentHoldingsEdits.get(portfolio.id) || [],
+      tradingDate,
+      tradeWindow,
+      dbHoldings: holdings,
+      snapshotHoldings,
+      dayEdits,
+      closedToday,
+      currentTotalValue: totalValue,
+      currentPrices: priceMap,
+      historicalPrices,
+    });
+    // Trade-aware per-holding 30D $ gain (only dollars earned while held;
+    // thirtyDayChangePercent stays the ticker's own 30D price move, matching 1D).
+    for (const h of snapshotHoldings) {
+      if (h.isStatic) continue;
+      h.thirtyDayChange = history30d.length > 0 ? (thirtyDayHoldingChanges.get(h.ticker) ?? 0) : null;
+    }
     const history1d = await compute1DHistory(holdings, intradayPrices, priceMap, dayEdits, closedToday);
 
     // Compute regular-hours-only 1D history
@@ -1001,12 +996,31 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
   const nonStaticTickers = tickers.filter(t => t !== BENCHMARK_TICKER);
   const fundamentalsMap = await fetchFundamentals(nonStaticTickers);
 
-  // Fetch historical data
+  // Fetch historical data (including any tickers completely sold out during the
+  // 30-day window so their exit flows are priced on exit day).
   const today = new Date();
+  const sessionRange = getCurrentTradingSessionRange(today);
+  const singleTradingDate = sessionRange.tradingDate;
+  const thirtyDayCutoff = getThirtyDayCutoffDate(singleTradingDate);
+  const recentEditsSinceIso = createETDate(shiftDateKey(thirtyDayCutoff, -5), 0, 0).toISOString();
+  const pidLower = portfolioId.toLowerCase();
+
+  const [recentDailyValuesMap, recentHoldingsEditsMap] = await Promise.all([
+    getRecentPortfolioDailyValues(thirtyDayCutoff, pidLower),
+    getRecentHoldingsEdits(recentEditsSinceIso, pidLower),
+  ]);
+  const portfolioDailyValues = recentDailyValuesMap.get(pidLower) || [];
+  const portfolioRecentEdits = recentHoldingsEditsMap.get(pidLower) || [];
+
+  const historicalTickers = Array.from(new Set([
+    ...tickers,
+    ...collectRemovedWindowTickers(portfolioDailyValues, singleTradingDate, holdings),
+  ]));
+
   const startDate = new Date();
   startDate.setDate(startDate.getDate() - 35);
 
-  const existingPrices = await getDailyPrices(tickers, 35);
+  const existingPrices = await getDailyPrices(historicalTickers, 35);
   const historicalPrices = new Map<string, Map<string, number>>();
   const existingDates = new Map<string, Set<string>>();
 
@@ -1021,21 +1035,16 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
     existingDates.get(price.ticker)!.add(price.date);
   }
 
-  // Check which tickers need fresh historical data (more than 1 day old)
+  // Check which tickers need fresh historical data (stale or split-divergent
+  // on the previous trading session's cached close).
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
   const yesterdayStr = yesterday.toISOString().split('T')[0];
+  const singlePrevTradingDate = previousTradingDateKey(singleTradingDate);
 
-  const tickersToFetch: string[] = [];
-  for (const ticker of tickers) {
-    const tickerDates = existingDates.get(ticker) || new Set();
-    const sortedDates = Array.from(tickerDates).sort();
-    const mostRecent = sortedDates[sortedDates.length - 1];
-
-    if (tickerDates.size === 0 || (mostRecent && mostRecent < yesterdayStr)) {
-      tickersToFetch.push(ticker);
-    }
-  }
+  const tickersToFetch = historicalTickers.filter((ticker) =>
+    needsHistoricalRefresh(ticker, singlePrevTradingDate, yesterdayStr, existingDates, historicalPrices, priceMap),
+  );
 
   // Fetch missing historical data only for stale tickers
   if (tickersToFetch.length > 0) {
@@ -1051,11 +1060,12 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
       if (!historicalPrices.has(ticker)) {
         historicalPrices.set(ticker, new Map());
       }
-      const tickerDates = existingDates.get(ticker) || new Set();
+      const tickerMap = historicalPrices.get(ticker)!;
 
       for (const point of data) {
-        historicalPrices.get(ticker)!.set(point.date, point.close);
-        if (!tickerDates.has(point.date)) {
+        const prevCached = tickerMap.get(point.date);
+        tickerMap.set(point.date, point.close);
+        if (prevCached === undefined || Math.abs(prevCached - point.close) > 1e-4) {
           cachePromises.push(upsertDailyPrice(ticker, point.date, point.close));
         }
       }
@@ -1070,7 +1080,6 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
 
   // Fetch 1D intraday data for the current/most recent trading session.
   const intradayPrices = new Map<string, Array<{ date: string; close: number }>>();
-  const sessionRange = getCurrentTradingSessionRange(today);
   const intradayEnd = isLiveMarketSession(today) ? today : sessionRange.end;
 
   const intradayPromises = tickers.map(async (ticker) => {
@@ -1112,15 +1121,30 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
 
   // Compute snapshot
   const dayEdits = portfolioDayEdits(todaysRows, holdings, tradeWindow, regularPriceMap, intradayPrices);
-  const { holdings: snapshotHoldings, totalValue, totalGain, totalGainPercent } = computeHoldings(holdings, priceMap, fundamentalsMap, regularPriceMap, yahoo52WeekHighMap, historicalPrices, dayEdits);
+  const { holdings: snapshotHoldings, totalValue, totalGain, totalGainPercent } = computeHoldings(holdings, priceMap, fundamentalsMap, regularPriceMap, yahoo52WeekHighMap, historicalPrices, dayEdits, thirtyDayCutoff);
   const closedToday = computeClosedToday(dayEdits, holdings, priceMap);
   const { dayChange: totalDayChange, dayChangePercent: totalDayChangePercent } = dayTotals(snapshotHoldings, closedToday, (h) => h.value);
 
-  const history30d = await compute30DHistory(holdings, historicalPrices);
+  const { points: history30d, holdingChanges: thirtyDayHoldingChanges } = computeActual30DHistory({
+    dailyValues: portfolioDailyValues,
+    recentEdits: portfolioRecentEdits,
+    tradingDate: singleTradingDate,
+    tradeWindow,
+    dbHoldings: holdings,
+    snapshotHoldings,
+    dayEdits,
+    closedToday,
+    currentTotalValue: totalValue,
+    currentPrices: priceMap,
+    historicalPrices,
+  });
+  for (const h of snapshotHoldings) {
+    if (h.isStatic) continue;
+    h.thirtyDayChange = history30d.length > 0 ? (thirtyDayHoldingChanges.get(h.ticker) ?? 0) : null;
+  }
   const history1d = await compute1DHistory(holdings, intradayPrices, priceMap, dayEdits, closedToday);
 
   // Compute regular-hours-only 1D history
-  const singleTradingDate = sessionRange.tradingDate;
   const singleRegularStart = createETDate(singleTradingDate, 9, 30).getTime();
   const singleRegularEnd = createETDate(singleTradingDate, 16, 0).getTime();
 

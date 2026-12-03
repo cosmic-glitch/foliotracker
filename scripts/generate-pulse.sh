@@ -68,8 +68,9 @@ if [ "$RC" -ne 0 ]; then log "prepare failed (rc=$RC)"; exit "$RC"; fi
 # script it started with, and prepare-pulse-input.ts has already run, so when
 # the pull brings in a new commit we restart from the top (once — the restart
 # pulls again but finds nothing new) and the whole run uses the new code.
+# flock: shared with the other crons so concurrent pulls never race on FETCH_HEAD.
 HEAD_BEFORE="$(git rev-parse HEAD)"
-if git pull --ff-only origin main >> "$LOG_FILE" 2>&1; then
+if flock -w 120 "$PROJECT_DIR/scripts/git-pull.lock" git pull --ff-only origin main >> "$LOG_FILE" 2>&1; then
   log "git pull OK at $(git rev-parse --short HEAD)"
   if [ "$(git rev-parse HEAD)" != "$HEAD_BEFORE" ] && [ -z "${PULSE_RESTARTED:-}" ]; then
     log "new commit pulled, restarting on it"

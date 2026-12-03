@@ -29,8 +29,9 @@ fi
 # the refresh. Quiet on no-op ticks to keep the every-minute log readable —
 # detected by comparing HEAD before/after, since git pull's fetch chatter
 # makes its output non-empty even when nothing changed.
+# The shared flock serializes this pull with the other crons' (see generate-news.sh).
 PRE_PULL_HEAD="$(git rev-parse HEAD)"
-if PULL_OUT="$(git pull --ff-only origin main 2>&1)"; then
+if PULL_OUT="$(flock -w 120 "$PROJECT_DIR/scripts/git-pull.lock" git pull --ff-only origin main 2>&1)"; then
   if [ "$(git rev-parse HEAD)" != "$PRE_PULL_HEAD" ]; then
     echo "[$(date -u +%FT%TZ)] git pull updated to $(git rev-parse --short HEAD)" >> "$LOG_FILE"
   fi

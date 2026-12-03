@@ -51,6 +51,7 @@ scripts/pulse-output/
 # Cron lockfiles
 scripts/refresh-snapshots.lock
 scripts/pulse.lock
+scripts/git-pull.lock
 
 # Local Supabase CLI temp metadata
 supabase/.temp/

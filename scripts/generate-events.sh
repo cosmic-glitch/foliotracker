@@ -38,7 +38,10 @@ echo "[$(date -u +%FT%TZ)] generate-events: starting" >> "$LOG_FILE"
 
 # Self-sync with main so prompt/script edits propagate without manual SSH.
 # Non-fatal: on pull failure, proceed with the current checkout.
-if git pull --ff-only origin main >> "$LOG_FILE" 2>&1; then
+# Every cron in this repo pulls, and refresh-snapshots runs each minute, so the
+# shared flock keeps two pulls from racing on .git/FETCH_HEAD (which fails
+# with "Cannot fast-forward to multiple branches").
+if flock -w 120 "$PROJECT_DIR/scripts/git-pull.lock" git pull --ff-only origin main >> "$LOG_FILE" 2>&1; then
   echo "[$(date -u +%FT%TZ)] generate-events: git pull OK at $(git rev-parse --short HEAD)" >> "$LOG_FILE"
 else
   echo "[$(date -u +%FT%TZ)] generate-events: git pull FAILED at $(git rev-parse --short HEAD); proceeding" >> "$LOG_FILE"

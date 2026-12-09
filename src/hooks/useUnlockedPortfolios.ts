@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 
 const STORAGE_KEY = 'unlocked_portfolios';
 
@@ -73,5 +73,11 @@ export function useUnlockedPortfolios() {
     [unlocked]
   );
 
-  return { unlock, lock, getToken, isUnlocked };
+  // Ids with a live (unexpired) token — the portfolios this tab can open in full.
+  const unlockedIds = useMemo(
+    () => Object.keys(unlocked).filter((id) => new Date(unlocked[id].expiresAt) >= new Date()),
+    [unlocked]
+  );
+
+  return { unlock, lock, getToken, isUnlocked, unlockedIds };
 }

@@ -1040,7 +1040,7 @@ export default async function handler(
 
       // Static frontend routes shadow /:portfolioId — an id squatting on one
       // becomes unreachable, so reject them at create time.
-      const RESERVED_IDS = ['create', 'analytics', 'compare'];
+      const RESERVED_IDS = ['create', 'analytics', 'compare', 'history'];
       if (RESERVED_IDS.includes(cleanId)) {
         res.status(400).json({ error: 'Portfolio ID is reserved' });
         return;

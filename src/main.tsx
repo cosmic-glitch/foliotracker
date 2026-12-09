@@ -17,7 +17,7 @@ import { CreatePortfolio } from './pages/CreatePortfolio.tsx'
 import { EditPortfolio } from './pages/EditPortfolio.tsx'
 import { AnalyticsDashboard } from './pages/AnalyticsDashboard.tsx'
 import { ComparePage } from './pages/ComparePage.tsx'
-import { PortfolioHistory } from './pages/PortfolioHistory.tsx'
+import { PortfolioHistory, MyHistoryRedirect } from './pages/PortfolioHistory.tsx'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -37,6 +37,7 @@ createRoot(document.getElementById('root')!).render(
                         segments above dynamic ones, so /compare always wins over
                         /:portfolioId. (api/portfolios.ts reserves the id too.) */}
                     <Route path="/compare" element={<ComparePage />} />
+                    <Route path="/history" element={<MyHistoryRedirect />} />
                     <Route path="/:portfolioId/edit" element={<EditPortfolio />} />
                     <Route path="/:portfolioId/history" element={<PortfolioHistory />} />
                     <Route path="/:portfolioId" element={<App />} />

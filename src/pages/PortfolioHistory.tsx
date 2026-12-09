@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   LineChart,
   Line,
@@ -15,6 +15,7 @@ import { Footer } from '../components/Footer';
 import { usePortfolioHistory, type HistoryDay } from '../hooks/usePortfolioHistory';
 import { useUnlockedPortfolios } from '../hooks/useUnlockedPortfolios';
 import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
+import { usePortfolioList, isDemoPortfolio, type Portfolio } from '../hooks/usePortfolioList';
 import { useTheme } from '../context/ThemeContext';
 import { formatCurrency, formatChange, formatPercent } from '../utils/formatters';
 import { canonicalTicker } from '../utils/equivalentTickers';
@@ -144,12 +145,95 @@ function withoutStatic(days: HistoryDay[]): HistoryDay[] {
   return out;
 }
 
+// ── Portfolio switcher ───────────────────────────────────────────────────
+// Every portfolio this viewer can see in dollars, so they can hop between
+// histories without going back through each portfolio's page. Built from the
+// landing list (the server already nulled totalValue where the viewer is
+// allocation-only) plus portfolios unlocked by password this tab. Purely
+// navigation: api/history.ts re-checks access on every load.
+interface SwitchOption {
+  id: string;
+  label: string;
+}
+
+function switcherOptions(
+  portfolios: Portfolio[],
+  me: string | null,
+  extraIds: string[],
+): SwitchOption[] {
+  const byId = new Map<string, SwitchOption & { tier: number; order: number }>();
+  const add = (id: string, displayName: string | null, tier: number, order: number) => {
+    const key = id.toLowerCase();
+    const prev = byId.get(key);
+    if (prev && prev.tier <= tier) return;
+    byId.set(key, { id: key, label: displayName || key.toUpperCase(), tier, order });
+  };
+  // Tiers mirror the landing page's viewer ordering: own portfolio, then ones
+  // shared with the viewer, then public ones; the demo sample last.
+  const tierOf = (p: Portfolio) =>
+    p.id.toLowerCase() === me ? 0 : isDemoPortfolio(p) ? 3 : p.visibility === 'public' ? 2 : 1;
+  portfolios.forEach((p, i) => {
+    if (p.totalValue !== null || p.id.toLowerCase() === me) add(p.id, p.display_name, tierOf(p), i);
+  });
+  const names = new Map(portfolios.map((p) => [p.id.toLowerCase(), p.display_name]));
+  extraIds.forEach((id, i) => {
+    const key = id.toLowerCase();
+    add(key, names.get(key) ?? null, key === me ? 0 : 1, portfolios.length + i);
+  });
+  return [...byId.values()]
+    .sort((a, b) => a.tier - b.tier || a.order - b.order)
+    .map(({ id, label }) => ({ id, label }));
+}
+
+function PortfolioSwitcher({
+  currentId,
+  options,
+  onSwitch,
+}: {
+  currentId: string;
+  options: SwitchOption[];
+  onSwitch: (id: string) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 bg-card border border-border rounded-lg pl-3 pr-1 py-1">
+      <span className="text-xs text-text-secondary">Portfolio</span>
+      <select
+        value={currentId}
+        onChange={(e) => onSwitch(e.target.value)}
+        className="bg-transparent text-xs font-medium text-text-primary rounded-md py-1 pr-1 focus:outline-none focus:ring-1 focus:ring-accent cursor-pointer"
+      >
+        {options.map((o) => (
+          <option key={o.id} value={o.id} className="bg-card text-text-primary">
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+// /history → the logged-in viewer's own history (the landing page when
+// signed out, since there's no "own" portfolio to default to).
+export function MyHistoryRedirect() {
+  const { loggedInAs } = useLoggedInPortfolio();
+  return <Navigate to={loggedInAs ? `/${loggedInAs}/history` : '/'} replace />;
+}
+
 // ── Page ─────────────────────────────────────────────────────────────────
 export function PortfolioHistory() {
   const { portfolioId = '' } = useParams<{ portfolioId: string }>();
   const [searchParams] = useSearchParams();
-  const shareToken = searchParams.get('share');
-  const { getToken } = useUnlockedPortfolios();
+  const urlShareToken = searchParams.get('share');
+  // A share token is scoped to the portfolio it was opened on. Remember that
+  // pairing so switching away drops it and switching back restores it.
+  const [shareOrigin, setShareOrigin] = useState(() =>
+    urlShareToken ? { id: portfolioId.toLowerCase(), token: urlShareToken } : null
+  );
+  if (urlShareToken && (shareOrigin?.id !== portfolioId.toLowerCase() || shareOrigin.token !== urlShareToken)) {
+    setShareOrigin({ id: portfolioId.toLowerCase(), token: urlShareToken });
+  }
+  const shareToken = urlShareToken;
+  const { getToken, unlockedIds } = useUnlockedPortfolios();
   const { loggedInAs, logout, getToken: getLoginToken } = useLoggedInPortfolio();
   const navigate = useNavigate();
   const storedToken = portfolioId
@@ -159,6 +243,18 @@ export function PortfolioHistory() {
   const isDark = theme === 'dark';
 
   const { data, isLoading, error, dataUpdatedAt } = usePortfolioHistory(portfolioId, storedToken, loggedInAs, shareToken);
+
+  // Same query key as the landing page, so it's usually already cached.
+  const { data: list } = usePortfolioList(loggedInAs);
+  const switchOptions = useMemo(() => {
+    const extra = [...unlockedIds, portfolioId];
+    if (shareOrigin) extra.push(shareOrigin.id);
+    return switcherOptions(list?.portfolios ?? [], loggedInAs?.toLowerCase() ?? null, extra);
+  }, [list, loggedInAs, unlockedIds, portfolioId, shareOrigin]);
+  const switchTo = (id: string) => {
+    const share = shareOrigin && shareOrigin.id === id ? `?share=${encodeURIComponent(shareOrigin.token)}` : '';
+    navigate(`/${id}/history${share}`);
+  };
   const [range, setRange] = useState<RangeKey>('ALL');
   const [allocationMode, setAllocationMode] = useState<AllocationMode>('holdings');
 
@@ -207,7 +303,10 @@ export function PortfolioHistory() {
       />
       <main className="flex-1 max-w-6xl mx-auto w-full px-4 py-3 md:py-6 space-y-4 md:space-y-6">
         {/* The page title lives in the Header breadcrumb (AV › History). */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {switchOptions.length > 1 && (
+            <PortfolioSwitcher currentId={portfolioId.toLowerCase()} options={switchOptions} onSwitch={switchTo} />
+          )}
           {allDays.length > 0 && (
             <div className="flex gap-1 bg-card border border-border rounded-lg p-1" role="group" aria-label="Date range">
               {availableRanges.map((r) => (
@@ -225,7 +324,7 @@ export function PortfolioHistory() {
             </div>
           )}
           {canExcludeStatic && (
-            <div className="flex gap-1 bg-card border border-border rounded-lg p-1" role="group" aria-label="Static holdings">
+            <div className="sm:ml-auto flex gap-1 bg-card border border-border rounded-lg p-1" role="group" aria-label="Static holdings">
               {([false, true] as const).map((ex) => (
                 <button
                   key={String(ex)}

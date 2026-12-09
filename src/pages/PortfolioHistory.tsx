@@ -162,10 +162,12 @@ function switcherOptions(
   extraIds: string[],
 ): SwitchOption[] {
   const byId = new Map<string, SwitchOption & { tier: number; order: number }>();
+  // First write wins: list rows go in first with their real tier, so an extra
+  // (e.g. the page's own portfolio) never re-tiers one and the order stays
+  // put as the viewer switches.
   const add = (id: string, displayName: string | null, tier: number, order: number) => {
     const key = id.toLowerCase();
-    const prev = byId.get(key);
-    if (prev && prev.tier <= tier) return;
+    if (byId.has(key)) return;
     byId.set(key, { id: key, label: displayName || key.toUpperCase(), tier, order });
   };
   // Tiers mirror the landing page's viewer ordering: own portfolio, then ones
@@ -245,7 +247,8 @@ export function PortfolioHistory() {
   const { data, isLoading, error, dataUpdatedAt } = usePortfolioHistory(portfolioId, storedToken, loggedInAs, shareToken);
 
   // Same query key as the landing page, so it's usually already cached.
-  const { data: list } = usePortfolioList(loggedInAs);
+  // Passive: the switcher only needs ids/visibility, not live prices.
+  const { data: list } = usePortfolioList(loggedInAs, { passive: true });
   const switchOptions = useMemo(() => {
     const extra = [...unlockedIds, portfolioId];
     if (shareOrigin) extra.push(shareOrigin.id);

@@ -102,14 +102,16 @@ export function isComparable(p: Portfolio): boolean {
   return !isFullyBlurred(p) && !isDemoPortfolio(p);
 }
 
-export function usePortfolioList(loggedInAs: string | null) {
+// `passive`: for callers that only need the roster (ids, visibility, access),
+// not live prices — reuse the cache, no polling or refetch-on-focus.
+export function usePortfolioList(loggedInAs: string | null, { passive = false }: { passive?: boolean } = {}) {
   return useQuery({
     queryKey: ['portfolios', loggedInAs],
     queryFn: () => fetchPortfolios(loggedInAs),
-    staleTime: 60 * 1000, // Fresh for 1 minute
+    staleTime: passive ? 10 * 60 * 1000 : 60 * 1000,
     gcTime: 10 * 60 * 1000, // Keep in cache for 10 minutes
-    refetchInterval: () => isLiveMarketSession() ? 60 * 1000 : 30 * 60 * 1000,
-    refetchOnWindowFocus: 'always',
-    refetchOnReconnect: 'always',
+    refetchInterval: passive ? false : () => isLiveMarketSession() ? 60 * 1000 : 30 * 60 * 1000,
+    refetchOnWindowFocus: passive ? false : 'always',
+    refetchOnReconnect: passive ? false : 'always',
   });
 }

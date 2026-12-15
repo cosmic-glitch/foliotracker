@@ -1491,6 +1491,19 @@ export interface AnalyticsEvent {
   referer?: string;
 }
 
+// Feature-usage event types written by log-view (mirrors FeatureEvent in
+// src/hooks/useAnalytics.ts — keep both in step). Everything else in
+// getAnalyticsData counts 'view'/'login' only; these feed featureUsage alone.
+export const FEATURE_EVENTS = [
+  'tab:allocation',
+  'tab:valuation',
+  'tab:gains',
+  'tab:news',
+  'tab:history',
+  'page:history',
+  'modal:ticker',
+] as const;
+
 export async function logAnalyticsEvent(event: AnalyticsEvent): Promise<void> {
   const { error } = await supabase.from('analytics_events').insert(event);
   if (error) {
@@ -1527,6 +1540,27 @@ export interface AnalyticsAggregation {
     dailyCounts: Record<string, number>;
   }[];
   shareLinkAccess: ShareLinkAccessGroup[];
+  featureUsage: FeatureUsage;
+}
+
+// Feature Usage panel: how often each non-default tab / page / modal is opened,
+// and on which portfolios. A visitor is viewer_id when logged in, else IP (same
+// identity the anonymous panels use). Windowed like the rest of the dashboard;
+// counting started when the events shipped (no backfill). Bot UAs dropped.
+export interface FeatureUsage {
+  features: {
+    event: string;                // one of FEATURE_EVENTS
+    opens: number;
+    uniqueVisitors: number;
+    // Distinct visitors on portfolio pages only (landing opens excluded) — the
+    // reach numerator over totalPortfolioVisitors. Differs only for modal:ticker.
+    portfolioPageVisitors: number;
+    byPortfolio: Record<string, { opens: number; uniqueVisitors: number }>; // key: portfolio id or LANDING_PORTFOLIO
+  }[];
+  // Distinct visitors who viewed each portfolio detail page in the window —
+  // the reach denominator. totalPortfolioVisitors is distinct across all of them.
+  portfolioVisitors: Record<string, number>;
+  totalPortfolioVisitors: number;
 }
 
 // Per-share-link access, grouped by the portfolio the links belong to. Stats are
@@ -1925,12 +1959,14 @@ export async function getAnalyticsData(
   const logins = allEvents.filter((e) => e.event_type === 'login');
   const todayViews = views.filter((e) => e.created_at >= todayStartStr);
   const todayLogins = logins.filter((e) => e.created_at >= todayStartStr);
-  const uniqueIPs = new Set(allEvents.map((e) => e.ip_address).filter(Boolean));
+  // Feature events (FEATURE_EVENTS) are excluded from every view/login panel.
+  const viewsAndLoginsAll = allEvents.filter((e) => e.event_type === 'view' || e.event_type === 'login');
+  const uniqueIPs = new Set(viewsAndLoginsAll.map((e) => e.ip_address).filter(Boolean));
 
   // Events by day, bucketed in Pacific time so dates match what the dashboard
   // displays (and what the Viewer Activity panels already use).
   const eventsByDayMap = new Map<string, { views: number; logins: number }>();
-  for (const event of allEvents) {
+  for (const event of viewsAndLoginsAll) {
     const date = getPacificDateString(event.created_at);
     const existing = eventsByDayMap.get(date) || { views: 0, logins: 0 };
     if (event.event_type === 'view') existing.views++;
@@ -2040,8 +2076,7 @@ export async function getAnalyticsData(
   const anonLastVisitMap = new Map<string, string>();
   const anonLabelMap = new Map<string, string>();
 
-  const viewsAndLogins = allEvents.filter((e) => e.event_type === 'view' || e.event_type === 'login');
-  for (const event of viewsAndLogins) {
+  for (const event of viewsAndLoginsAll) {
     if (event.created_at < fiveDaysAgoStr) continue;
     const portfolio = event.portfolio_id || LANDING_PORTFOLIO;
     const date = getPacificDateString(event.created_at);
@@ -2093,7 +2128,7 @@ export async function getAnalyticsData(
 
   // Per-viewer device breakdown. Null viewer_id is pooled into ANONYMOUS_VIEWER.
   const viewerDeviceMap = new Map<string, { desktop: number; mobile: number }>();
-  for (const event of allEvents) {
+  for (const event of viewsAndLoginsAll) {
     const viewer = event.viewer_id || ANONYMOUS_VIEWER;
     const device = getDeviceType(event.user_agent);
     if (!viewerDeviceMap.has(viewer)) {
@@ -2130,7 +2165,54 @@ export async function getAnalyticsData(
       return bTotal - aTotal || a.portfolio_id.localeCompare(b.portfolio_id);
     });
 
+  // Feature Usage (see FeatureUsage).
+  const visitorKey = (e: { viewer_id: string | null; ip_address: string | null }) =>
+    e.viewer_id ? `v:${e.viewer_id.toLowerCase()}` : `ip:${e.ip_address ?? 'unknown'}`;
+  const portfolioVisitorSets = new Map<string, Set<string>>();
+  const allPortfolioVisitors = new Set<string>();
+  for (const e of views) {
+    if (!e.portfolio_id || isBotEvent(e)) continue;
+    const key = visitorKey(e);
+    const pid = e.portfolio_id.toLowerCase();
+    if (!portfolioVisitorSets.has(pid)) portfolioVisitorSets.set(pid, new Set());
+    portfolioVisitorSets.get(pid)!.add(key);
+    allPortfolioVisitors.add(key);
+  }
+  const featureEventSet = new Set<string>(FEATURE_EVENTS);
+  const featureAgg = new Map<string, { opens: number; visitors: Set<string>; pageVisitors: Set<string>; byPortfolio: Map<string, { opens: number; visitors: Set<string> }> }>();
+  for (const e of allEvents) {
+    if (!featureEventSet.has(e.event_type) || isBotEvent(e)) continue;
+    const key = visitorKey(e);
+    const pid = e.portfolio_id ? e.portfolio_id.toLowerCase() : LANDING_PORTFOLIO;
+    let f = featureAgg.get(e.event_type);
+    if (!f) featureAgg.set(e.event_type, (f = { opens: 0, visitors: new Set(), pageVisitors: new Set(), byPortfolio: new Map() }));
+    f.opens++;
+    f.visitors.add(key);
+    if (pid !== LANDING_PORTFOLIO) f.pageVisitors.add(key);
+    let p = f.byPortfolio.get(pid);
+    if (!p) f.byPortfolio.set(pid, (p = { opens: 0, visitors: new Set() }));
+    p.opens++;
+    p.visitors.add(key);
+  }
+  const featureUsage: FeatureUsage = {
+    features: FEATURE_EVENTS.map((event) => {
+      const f = featureAgg.get(event);
+      return {
+        event,
+        opens: f?.opens ?? 0,
+        uniqueVisitors: f?.visitors.size ?? 0,
+        portfolioPageVisitors: f?.pageVisitors.size ?? 0,
+        byPortfolio: Object.fromEntries(
+          Array.from(f?.byPortfolio ?? []).map(([pid, p]) => [pid, { opens: p.opens, uniqueVisitors: p.visitors.size }])
+        ),
+      };
+    }),
+    portfolioVisitors: Object.fromEntries(Array.from(portfolioVisitorSets).map(([pid, set]) => [pid, set.size])),
+    totalPortfolioVisitors: allPortfolioVisitors.size,
+  };
+
   return {
+    featureUsage,
     totalViews: views.length,
     totalLogins: logins.length,
     uniqueVisitors: uniqueIPs.size,

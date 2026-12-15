@@ -25,7 +25,7 @@ import type { HoldingsHistoryPatch } from './hooks/useHoldingsHistory';
 import { materialSessions } from './utils/holdingsHistory';
 import { useUnlockedPortfolios } from './hooks/useUnlockedPortfolios';
 import { useLoggedInPortfolio } from './hooks/useLoggedInPortfolio';
-import { useViewAnalytics } from './hooks/useAnalytics';
+import { useViewAnalytics, logFeatureEvent } from './hooks/useAnalytics';
 import { useShareLinks } from './hooks/useShareLinks';
 import { loginToPortfolio } from './lib/auth';
 import type { Holding } from './types/portfolio';
@@ -197,6 +197,16 @@ function App() {
   // shareToken attributes views that arrived via a share link to that link.
   useViewAnalytics(portfolioId, storedToken, loggedInAs, shareToken);
 
+  // User-initiated tab switch. Logs a feature event for every non-default tab
+  // (Feature Usage panel on /analytics); the fallback effect above calls
+  // setActiveTab directly so automatic resets are never counted.
+  type Tab = typeof activeTab;
+  const selectTab = (tab: Tab) => {
+    if (tab === activeTab) return;
+    setActiveTab(tab);
+    if (tab !== 'holdings') logFeatureEvent(`tab:${tab}`, portfolioId, loggedInAs);
+  };
+
   const handleUnlock = async (password: string) => {
     if (!portfolioId) return;
 
@@ -336,7 +346,7 @@ function App() {
                       exceed narrow (~320px) viewports — scroll instead of wrapping */}
                   <nav className="flex gap-1 overflow-x-auto no-scrollbar">
                     <button
-                      onClick={() => setActiveTab('holdings')}
+                      onClick={() => selectTab('holdings')}
                       className={`px-2 md:px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors border-b-2 -mb-px ${
                         activeTab === 'holdings'
                           ? 'border-accent text-accent'
@@ -346,7 +356,7 @@ function App() {
                       Holdings
                     </button>
                     <button
-                      onClick={() => setActiveTab('allocation')}
+                      onClick={() => selectTab('allocation')}
                       className={`px-2 md:px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors border-b-2 -mb-px ${
                         activeTab === 'allocation'
                           ? 'border-accent text-accent'
@@ -356,7 +366,7 @@ function App() {
                       Alloc %
                     </button>
                     <button
-                      onClick={() => setActiveTab('valuation')}
+                      onClick={() => selectTab('valuation')}
                       className={`px-2 md:px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors border-b-2 -mb-px ${
                         activeTab === 'valuation'
                           ? 'border-accent text-accent'
@@ -367,7 +377,7 @@ function App() {
                     </button>
                     {hasCostBasis && (
                       <button
-                        onClick={() => setActiveTab('gains')}
+                        onClick={() => selectTab('gains')}
                         title="Unrealized capital gains"
                         className={`px-2 md:px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors border-b-2 -mb-px ${
                           activeTab === 'gains'
@@ -379,7 +389,7 @@ function App() {
                       </button>
                     )}
                     <button
-                      onClick={() => setActiveTab('news')}
+                      onClick={() => selectTab('news')}
                       className={`px-2 md:px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors border-b-2 -mb-px ${
                         activeTab === 'news'
                           ? 'border-accent text-accent'
@@ -390,7 +400,7 @@ function App() {
                     </button>
                     {canViewHistory && (
                       <button
-                        onClick={() => setActiveTab('history')}
+                        onClick={() => selectTab('history')}
                         className={`px-2 md:px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors border-b-2 -mb-px ${
                           activeTab === 'history'
                             ? 'border-accent text-accent'

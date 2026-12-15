@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ChevronRight,
   Link2,
+  MousePointerClick,
 } from 'lucide-react';
 import { Footer } from '../components/Footer';
 
@@ -109,6 +110,21 @@ interface AnalyticsData {
     portfolio_id: string;
     dailyCounts: Record<string, number>;
   }[];
+  // Optional: absent from an API deployed before Feature Usage shipped.
+  featureUsage?: FeatureUsage;
+}
+
+// Mirrors FeatureUsage in api/_lib/db.ts.
+interface FeatureUsage {
+  features: {
+    event: string;
+    opens: number;
+    uniqueVisitors: number;
+    portfolioPageVisitors: number;
+    byPortfolio: Record<string, { opens: number; uniqueVisitors: number }>;
+  }[];
+  portfolioVisitors: Record<string, number>;
+  totalPortfolioVisitors: number;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -571,6 +587,123 @@ function PortfolioActivityTable({
           })()}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+// Display names for FEATURE_EVENTS: [summary label, matrix column header].
+const FEATURE_LABELS: Record<string, [string, string]> = {
+  'tab:allocation': ['Alloc % tab', 'Alloc %'],
+  'tab:valuation': ['PE tab', 'PE'],
+  'tab:gains': ['CG tab', 'CG'],
+  'tab:news': ['News tab', 'News'],
+  'tab:history': ['Changes tab', 'Changes'],
+  'page:history': ['History page', 'History'],
+  'modal:ticker': ['Ticker detail', 'Ticker'],
+};
+
+function FeatureUsagePanel({ data }: { data: FeatureUsage }) {
+  const { features, portfolioVisitors, totalPortfolioVisitors } = data;
+  const anyOpens = features.some((f) => f.opens > 0);
+
+  // Portfolios with at least one feature open, busiest first.
+  const opensByPortfolio = new Map<string, number>();
+  for (const f of features) {
+    for (const [pid, p] of Object.entries(f.byPortfolio)) {
+      opensByPortfolio.set(pid, (opensByPortfolio.get(pid) || 0) + p.opens);
+    }
+  }
+  const portfolios = Array.from(opensByPortfolio.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([pid]) => pid);
+
+  if (!anyOpens) {
+    return <p className="text-text-secondary text-sm">No feature opens recorded in this window yet</p>;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-text-secondary border-b border-border">
+              <th className="pb-2 font-medium">Feature</th>
+              <th className="pb-2 font-medium text-right">Opens</th>
+              <th className="pb-2 font-medium text-right">Visitors</th>
+              <th
+                className="pb-2 font-medium text-right"
+                title={`Share of the ${totalPortfolioVisitors} distinct portfolio-page visitors in this window who opened it at least once`}
+              >
+                Reach
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {[...features]
+              .sort((a, b) => b.uniqueVisitors - a.uniqueVisitors || b.opens - a.opens)
+              .map((f) => (
+                <tr key={f.event} className="border-b border-border last:border-0">
+                  <td className="py-2 text-text-primary">{FEATURE_LABELS[f.event]?.[0] ?? f.event}</td>
+                  <td className="py-2 text-text-secondary text-right">{f.opens || '-'}</td>
+                  <td className="py-2 text-text-secondary text-right">{f.uniqueVisitors || '-'}</td>
+                  <td className="py-2 text-text-primary text-right font-medium">
+                    {totalPortfolioVisitors > 0 && f.portfolioPageVisitors > 0
+                      ? `${Math.round((f.portfolioPageVisitors / totalPortfolioVisitors) * 100)}%`
+                      : '-'}
+                  </td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
+        <p className="text-xs text-text-secondary mt-2">
+          Visitors = distinct logged-in viewers, or IPs when anonymous. Reach is out of {totalPortfolioVisitors}{' '}
+          portfolio-page visitors; CG and Changes are only shown on some portfolios, so their reach understates
+          interest.
+        </p>
+      </div>
+
+      <div className="overflow-x-auto">
+        <h3 className="text-sm font-medium text-text-secondary mb-2">Opens by portfolio</h3>
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-text-secondary border-b border-border">
+              <th className="pb-2 font-medium">Portfolio</th>
+              <th className="pb-2 font-medium text-right" title="Distinct visitors to the portfolio page">
+                Visitors
+              </th>
+              {features.map((f) => (
+                <th key={f.event} className="pb-2 font-medium text-center min-w-[56px]">
+                  {FEATURE_LABELS[f.event]?.[1] ?? f.event}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {portfolios.map((pid) => (
+              <tr key={pid} className="border-b border-border last:border-0">
+                <td className="py-2">
+                  <PortfolioPathLink portfolioId={pid} />
+                </td>
+                <td className="py-2 text-text-secondary text-right">
+                  {pid === LANDING_PORTFOLIO ? '-' : portfolioVisitors[pid] || '-'}
+                </td>
+                {features.map((f) => {
+                  const cell = f.byPortfolio[pid];
+                  return (
+                    <td
+                      key={f.event}
+                      className="py-2 text-text-secondary text-center"
+                      title={cell ? `${cell.opens} opens by ${cell.uniqueVisitors} visitor${cell.uniqueVisitors === 1 ? '' : 's'}` : undefined}
+                    >
+                      {cell ? cell.opens : '-'}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -1150,6 +1283,19 @@ export function AnalyticsDashboard() {
                 <PortfolioActivityTable data={data.portfolioActivityByDay} />
               ) : (
                 <p className="text-text-secondary text-sm">No portfolio views yet</p>
+              )}
+            </div>
+
+            {/* Feature Usage */}
+            <div className="bg-card rounded-2xl border border-border p-6 mb-8">
+              <div className="flex items-center gap-2 mb-4">
+                <MousePointerClick className="w-5 h-5 text-text-secondary" />
+                <h2 className="text-lg font-semibold text-text-primary">Feature Usage</h2>
+              </div>
+              {data.featureUsage ? (
+                <FeatureUsagePanel data={data.featureUsage} />
+              ) : (
+                <p className="text-text-secondary text-sm">No feature usage data yet</p>
               )}
             </div>
 

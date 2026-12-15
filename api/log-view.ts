@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getPortfolio, logAnalyticsEvent, getGeoFromIP, getShareLinkByToken } from './_lib/db.js';
+import { getPortfolio, logAnalyticsEvent, getGeoFromIP, getShareLinkByToken, FEATURE_EVENTS } from './_lib/db.js';
 
 export default async function handler(
   req: VercelRequest,
@@ -21,7 +21,16 @@ export default async function handler(
   }
 
   try {
-    const { portfolio_id, logged_in_as, share_token } = req.body;
+    const { portfolio_id, logged_in_as, share_token, event } = req.body;
+
+    // Optional feature-usage event (tab switch, History page, ticker modal) —
+    // stored as its own event_type, never as a 'view'. Whitelisted so the
+    // dashboard's aggregations only ever see known names.
+    if (event !== undefined && !(FEATURE_EVENTS as readonly string[]).includes(event)) {
+      res.status(400).json({ error: 'Unknown event' });
+      return;
+    }
+    const isFeature = event !== undefined;
 
     // Missing portfolio_id means a landing-page view — recorded with portfolio_id=null.
     if (portfolio_id) {
@@ -38,7 +47,10 @@ export default async function handler(
     // expired/revoked — the access attempt is still meaningful — but never
     // attribute one portfolio's link to another's view.
     let share_link_id: string | undefined;
-    if (share_token) {
+    // Feature events skip share-link attribution and geo: the Share Link Access
+    // and location panels count views only, and skipping halves the ip-api
+    // lookups (free tier, rate-limited).
+    if (share_token && !isFeature) {
       const link = await getShareLinkByToken(share_token);
       if (link && (!portfolio_id || link.portfolio_id === String(portfolio_id).toLowerCase())) {
         share_link_id = link.id;
@@ -46,10 +58,10 @@ export default async function handler(
     }
 
     const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || 'unknown';
-    const geo = await getGeoFromIP(ip);
+    const geo = isFeature ? null : await getGeoFromIP(ip);
 
     await logAnalyticsEvent({
-      event_type: 'view',
+      event_type: isFeature ? event : 'view',
       portfolio_id: portfolio_id || undefined,
       viewer_id: logged_in_as || undefined,
       share_link_id,

@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getMarketStatus } from '../lib/market-hours';
+import { useParams } from 'react-router-dom';
+import { logFeatureEvent } from '../hooks/useAnalytics';
+import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
 import { X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine, ReferenceArea } from 'recharts';
@@ -340,6 +343,15 @@ export function TickerDetailModal({ subject: holding, onClose }: TickerDetailMod
   const history = useTickerHistory(holding.ticker, range);
   const showNews = NEWS_INSTRUMENT_TYPES.has(holding.instrumentType);
   const news = useTickerNews(showNews ? holding.ticker : null);
+
+  // Feature Usage: one event per open. portfolioId comes from the route, so
+  // opens from the landing movers strip record as the landing page.
+  const { portfolioId } = useParams<{ portfolioId: string }>();
+  const { loggedInAs } = useLoggedInPortfolio();
+  useEffect(() => {
+    logFeatureEvent('modal:ticker', portfolioId, loggedInAs);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mount (= one open)
+  }, []);
 
   useEffect(() => {
     function handleEscape(e: KeyboardEvent) {

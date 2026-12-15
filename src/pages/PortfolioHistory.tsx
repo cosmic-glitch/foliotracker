@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   LineChart,
@@ -15,6 +15,7 @@ import { Footer } from '../components/Footer';
 import { usePortfolioHistory, type HistoryDay } from '../hooks/usePortfolioHistory';
 import { useUnlockedPortfolios } from '../hooks/useUnlockedPortfolios';
 import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
+import { logFeatureEvent } from '../hooks/useAnalytics';
 import { usePortfolioList, isDemoPortfolio, type Portfolio } from '../hooks/usePortfolioList';
 import { useTheme } from '../context/ThemeContext';
 import { formatCurrency, formatChange, formatPercent } from '../utils/formatters';
@@ -245,6 +246,14 @@ export function PortfolioHistory() {
   const isDark = theme === 'dark';
 
   const { data, isLoading, error, dataUpdatedAt } = usePortfolioHistory(portfolioId, storedToken, loggedInAs, shareToken);
+
+  // One Feature Usage event per portfolio opened here (switching portfolios
+  // logs again). Not a 'view': it would double-count the detail-page view the
+  // visitor usually arrived from.
+  useEffect(() => {
+    if (portfolioId) logFeatureEvent('page:history', portfolioId, loggedInAs);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per portfolio, not per login change
+  }, [portfolioId]);
 
   // Same query key as the landing page, so it's usually already cached.
   // Passive: the switcher only needs ids/visibility, not live prices.

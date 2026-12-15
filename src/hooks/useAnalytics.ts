@@ -119,3 +119,34 @@ export function useLandingViewAnalytics(loggedInAs: string | null) {
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [logView]);
 }
+
+// Feature-usage events (tab switches, History page, ticker modal), so the
+// Analytics Dashboard's Feature Usage panel can show which non-default views
+// anyone actually opens. Must match FEATURE_EVENTS in api/_lib/db.ts — the
+// server 400s anything else.
+export type FeatureEvent =
+  | 'tab:allocation'
+  | 'tab:valuation'
+  | 'tab:gains'
+  | 'tab:news'
+  | 'tab:history'
+  | 'page:history'
+  | 'modal:ticker';
+
+// Plain fire-and-forget call (not a hook): fired from click handlers and
+// one-shot mount effects. portfolioId undefined ⇒ landing page.
+export function logFeatureEvent(
+  event: FeatureEvent,
+  portfolioId: string | undefined,
+  loggedInAs: string | null
+): void {
+  fetch(`${API_BASE_URL}/api/log-view`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      event,
+      portfolio_id: portfolioId || undefined,
+      logged_in_as: loggedInAs || undefined,
+    }),
+  }).catch((err) => console.error('Failed to log feature event:', err));
+}

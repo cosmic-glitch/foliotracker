@@ -20,7 +20,6 @@ import {
   recordSnapshotError,
   getAnalyticsData,
   getTodayViewCount,
-  getDailyValueHighs,
   type Visibility,
   type DbPortfolioListItem,
   type DbPortfolioSnapshot,
@@ -29,8 +28,8 @@ import { getSymbolInfo, getQuote } from './_lib/yahoo.js';
 import { refreshPortfolioSnapshot } from './_lib/snapshot.js';
 import { dayTotals } from './_lib/day-flows.js';
 import { computeThirtyDayMetrics } from './_lib/thirty-day.js';
-import { isMarketOpen, getCurrentTradingSessionRange, shiftDateKey } from './_lib/cache.js';
-import { fromHigh52w, EMPTY_FROM_HIGH_52W, HIGH_52W_LOOKBACK_DAYS, type High52w } from './_lib/high-52w.js';
+import { isMarketOpen, getCurrentTradingSessionRange } from './_lib/cache.js';
+import { fromHigh52w, EMPTY_FROM_HIGH_52W } from './_lib/high-52w.js';
 import {
   getAllSnapshotsFromRedis,
   getPortfoliosFromRedis,
@@ -43,29 +42,9 @@ import {
   deleteSnapshotFromRedis,
   deletePortfolioFromRedis,
   getHigh52wFromRedis,
-  setHigh52wInRedis,
 } from './_lib/redis.js';
 
 const MAX_PORTFOLIOS = 10;
-
-// Every portfolio's 52-week high close (From 52W high), read-through cached per
-// trading date. Best-effort: a failed read leaves the figure "—".
-async function loadHigh52w(): Promise<Record<string, High52w>> {
-  const { tradingDate } = getCurrentTradingSessionRange();
-  const cached = await getHigh52wFromRedis(tradingDate);
-  if (cached) return cached;
-  try {
-    const highs = await getDailyValueHighs(shiftDateKey(tradingDate, -HIGH_52W_LOOKBACK_DAYS));
-    // An empty result is more likely a bad read than no history anywhere —
-    // don't pin it for the day. (Tonight's close needs no refresh: after the
-    // close today's live value equals it, and fromHigh52w folds that in.)
-    if (Object.keys(highs).length > 0) await setHigh52wInRedis(tradingDate, highs);
-    return highs;
-  } catch (e) {
-    console.warn('[high52w] could not read portfolio_daily_values:', e);
-    return {};
-  }
-}
 
 // Legacy format (string-based input)
 interface LegacyHoldingInput {
@@ -828,7 +807,9 @@ export default async function handler(
         console.log(`[TIMING] portfolios.ts getAllPortfolioSnapshots (fallback): ${Date.now() - t0}ms`);
       }
       const snapshotMap = new Map(snapshots.map((s) => [s.portfolio_id, s]));
-      const high52wMap = await loadHigh52w();
+      // From 52W high states, built daily by the VM (high-52w.ts). A cold
+      // cache leaves the figures "—" until its next tick.
+      const high52wMap = (await getHigh52wFromRedis(getCurrentTradingSessionRange().tradingDate)) ?? {};
 
       // Build response with visibility checks.
       // Three cases per row:
@@ -892,11 +873,15 @@ export default async function handler(
           const regularThirtyDayChange = reg30d.change;
           const regularThirtyDayChangePercent = reg30d.changePercent;
 
-          // From 52W high: raw value vs the best daily close (no flow
-          // adjustment — see high-52w.ts).
+          // From 52W high, cash flows excluded: the cached year of TWR steps
+          // plus today's trade-aware move (high-52w.ts).
           const high52w = high52wMap[portfolio.id];
-          const ext52w = snapshot ? fromHigh52w(high52w, snapshot.total_value) : EMPTY_FROM_HIGH_52W;
-          const reg52w = snapshot ? fromHigh52w(high52w, regularTotalValue) : EMPTY_FROM_HIGH_52W;
+          const ext52w = snapshot
+            ? fromHigh52w(high52w, snapshot.day_change, snapshot.day_change_percent)
+            : EMPTY_FROM_HIGH_52W;
+          const reg52w = snapshot
+            ? fromHigh52w(high52w, regularDayChange, regularDayChangePercent)
+            : EMPTY_FROM_HIGH_52W;
 
           if (hideAllValues) {
             return {

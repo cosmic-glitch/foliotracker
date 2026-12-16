@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { getPortfolio, getPortfolioSnapshot, getPortfolioDailyValues, authenticateRequest, isAllowedViewer, getShareLinkByToken, isShareLinkValid, type ShareLinkMode, type HistoryDataPoint } from './_lib/db.js';
-import { getSnapshotFromRedis, getPortfolioFromRedis, setPortfolioInRedis, type CachedPortfolio } from './_lib/redis.js';
+import { getSnapshotFromRedis, getPortfolioFromRedis, setPortfolioInRedis, getHigh52wFromRedis, getHigh52wSeriesFromRedis, type CachedPortfolio } from './_lib/redis.js';
+import { getCurrentTradingSessionRange } from './_lib/cache.js';
 
 interface BenchmarkHistoryPoint {
   date: string;
@@ -122,7 +123,17 @@ export default async function handler(
     if (req.query.range === 'all') {
       const allocationOnly =
         shareLinkMode === 'allocation_only' || (restricted && allocationPublic);
-      const rows = await getPortfolioDailyValues(portfolioId);
+      const pid = portfolioId.toLowerCase();
+      const { tradingDate } = getCurrentTradingSessionRange();
+      const [rows, high52wStates, high52wPoints] = await Promise.all([
+        getPortfolioDailyValues(portfolioId),
+        allocationOnly ? null : getHigh52wFromRedis(tradingDate),
+        allocationOnly ? null : getHigh52wSeriesFromRedis(tradingDate, pid),
+      ]);
+      // From 52W high (cash flows excluded, high-52w.ts) for the portfolio
+      // page's headline + chart. Dollars, so never for allocation-only viewers.
+      const high52wState = high52wStates?.[pid];
+      const high52w = high52wState && high52wPoints ? { ...high52wState, points: high52wPoints } : null;
       const days = rows.map((r) => ({
         date: r.date,
         source: r.source,
@@ -136,7 +147,7 @@ export default async function handler(
           value: allocationOnly ? null : h.value,
         })),
       }));
-      res.status(200).json({ displayName: portfolio.display_name, days, allocationOnly });
+      res.status(200).json({ displayName: portfolio.display_name, days, allocationOnly, high52w });
       return;
     }
 

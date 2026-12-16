@@ -94,7 +94,7 @@ export function needsHistoricalRefresh(
 //   edit before the next ET midnight landed in that row.
 // - 'reconstructed'/'estimated' rows (backfill-daily-values.ts) reflect the
 //   regular-session close of that date.
-function rowBoundaryMs(row: Pick<DbPortfolioDailyValue, 'date' | 'source'>): number {
+export function rowBoundaryMs(row: Pick<DbPortfolioDailyValue, 'date' | 'source'>): number {
   if (row.source === 'recorded') {
     return createETDate(shiftDateKey(row.date, 1), 0, 0).getTime();
   }
@@ -210,7 +210,7 @@ function aggregateHoldings(holdings: DailyValueHolding[]): {
   return { staticTotal, tradeable };
 }
 
-interface StepFlowResult {
+export interface StepFlowResult {
   netFlow: number;
   flowWeighted: number;
   // Portion of netFlow caused by unfixed stock splits (and their later share
@@ -224,7 +224,7 @@ interface StepFlowResult {
 // market gains for the step from completed day `prevRow` to completed day
 // `currRow`. `pendingSplitShares` tracks unfixed post-split share shortfalls
 // across days so the later share-count correction isn't flagged as a deposit.
-function computeStepFlowBetweenDays(
+export function computeStepFlowBetweenDays(
   prevRow: DbPortfolioDailyValue,
   currRow: DbPortfolioDailyValue,
   editsInWindow: DbHoldingsHistory[],

@@ -338,11 +338,13 @@ function App() {
                     isLoading={isHistoryLoading}
                     chartView={chartView}
                     onViewChange={setChartView}
-                    currentValue={data.totalValue}
-                    // No fund overlay on the 52W chart: it plots raw
-                    // balances (deposits included), so a % comparison would
-                    // mislead.
+                    // 52W plots closes restated with later cash flows, so its
+                    // live point is the last close moved by today's change.
+                    currentValue={chartView === '52W' ? data.high52wLiveValue ?? undefined : data.totalValue}
+                    // No fund overlay on the 52W chart (its fund series would
+                    // need a year of closes; 6mo is what's fetched).
                     benchmarks={chartView === '52W' ? undefined : benchmarks}
+                    highValue={data.high52wValue}
                     previousCloseValue={previousCloseValue}
                   />
                 </div>

@@ -5,7 +5,7 @@ import { isLiveMarketSession } from '../lib/market-hours';
 import { useExtendedHours } from '../context/ExtendedHoursContext';
 import { useTimeframe, type Timeframe } from '../context/TimeframeContext';
 import { computeThirtyDayMetrics } from '../utils/thirtyDay';
-import { computeHigh52w, fromHigh52w, EMPTY_FROM_HIGH_52W, HIGH_52W_LOOKBACK_DAYS } from '../utils/high52w';
+import { fromHigh52w } from '../utils/high52w';
 import { fetchPortfolioHistory, portfolioHistoryKey } from './usePortfolioHistory';
 
 export type ChartView = '1D' | '30D' | '52W';
@@ -19,15 +19,6 @@ function timeframeToChartView(t: Timeframe): ChartView {
 }
 function chartViewToTimeframe(c: ChartView): Timeframe {
   return c === '1D' ? 'day' : c === '30D' ? '30d' : '52w';
-}
-
-// ET-calendar 'YYYY-MM-DD', `daysBack` days before today — the same clock as
-// the server's 52W cutoff, so landing and detail agree in any time zone.
-function etDateKey(daysBack: number): string {
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
-  const d = new Date(`${today}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() - daysBack);
-  return d.toISOString().slice(0, 10);
 }
 
 // A ticker's own distance below its 52-week high at `price` (≤ 0; a price
@@ -267,16 +258,14 @@ export function usePortfolioData(
     staleTime: 10 * 60 * 1000,
   });
 
-  // The 52W window's raw daily closes, oldest first (whatever history exists
-  // when the portfolio is younger than a year — no backfill).
-  const high52wSeries = useMemo((): HistoricalDataPoint[] => {
-    const days = dailyValuesQuery.data?.days;
-    if (!days) return [];
-    const cutoff = etDateKey(HIGH_52W_LOOKBACK_DAYS);
-    return days
-      .filter((d) => d.date >= cutoff && d.totalValue != null)
-      .map((d) => ({ date: d.date, value: d.totalValue as number }));
-  }, [dailyValuesQuery.data]);
+  // The 52W window's closes restated with later cash flows (server-built,
+  // api/_lib/high-52w.ts), oldest first — whatever history exists when the
+  // portfolio is younger than a year. Today's point is added below.
+  const high52wState = dailyValuesQuery.data?.high52w ?? null;
+  const high52wSeries = useMemo(
+    (): HistoricalDataPoint[] => high52wState?.points.map((p) => ({ date: p.date, value: p.value })) ?? [],
+    [high52wState],
+  );
 
   // Intraday query - always fetched when market is open (used as ground truth for total value)
   // Include auth params in queryKey so it refetches when they change
@@ -487,11 +476,12 @@ export function usePortfolioData(
     const totalThirtyDayChange = thirtyDay.change;
     const totalThirtyDayChangePercent = thirtyDay.changePercent;
 
-    // From 52W high, against the same displayed total (null until the daily
-    // values load; the query only runs in the 52W view).
-    const high52w = high52wSeries.length > 0
-      ? fromHigh52w(computeHigh52w(high52wSeries.map((d) => ({ date: d.date, total_value: d.value }))), displayTotalValue)
-      : EMPTY_FROM_HIGH_52W;
+    // From 52W high with cash flows excluded: the server's year of steps plus
+    // today's displayed trade-aware move (null until the daily values load;
+    // the query only runs in the 52W view). The chart's live point is the
+    // last close restated forward by that same move.
+    const high52w = fromHigh52w(high52wState, displayDayChange, displayDayChangePercent);
+    const high52wLiveValue = high52wState ? high52wState.lastValue + displayDayChange : null;
     holdings = holdings.map((h) => ({ ...h, ...holdingFromHigh52w(h, h.currentPrice) }));
 
     return {
@@ -509,6 +499,8 @@ export function usePortfolioData(
       totalHigh52wChangePercent: high52w.changePercent,
       high52wDate: high52w.highDate,
       high52wSince: high52w.since,
+      high52wValue: high52wState?.peakValue ?? null,
+      high52wLiveValue,
       totalGain: p.totalGain,
       totalGainPercent: p.totalGainPercent,
       holdings,
@@ -522,7 +514,7 @@ export function usePortfolioData(
       changesHidden: p.changesHidden ?? false,
       visibility: p.visibility,
     };
-  }, [portfolioQuery.data, chartData, historyQuery.data?.data, historyQuery.data?.benchmark, intradayQuery.data, showExtendedHours, high52wSeries]);
+  }, [portfolioQuery.data, chartData, historyQuery.data?.data, historyQuery.data?.benchmark, intradayQuery.data, showExtendedHours, high52wState]);
 
   // Refresh only portfolio prices (not history - it rarely changes)
   const refresh = useCallback(() => {

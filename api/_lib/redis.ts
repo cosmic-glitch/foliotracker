@@ -1,7 +1,7 @@
 import { Redis } from '@upstash/redis';
 import { createHash } from 'crypto';
 import type { DbPortfolioSnapshot, DbPortfolio, DbPriceCache, DbPortfolioListItem, Visibility } from './db.js';
-import type { High52w } from './high-52w.js';
+import type { High52wState, High52wPoint } from './high-52w.js';
 
 // Initialize Redis client
 // Note: env var names have extra prefix from Vercel integration
@@ -331,28 +331,42 @@ export async function deleteAuthCache(kind: AuthCacheKind, ids: string[]): Promi
 }
 
 // ============================================
-// 52-week highs (From 52W high on the landing page)
+// 52-week highs (From 52W high — api/_lib/high-52w.ts)
 // ============================================
 
-// Keyed by the active trading date, so it rolls over once a day without any
-// invalidation: past closes don't change, and today's own value is folded in
-// live by fromHigh52w. A same-day backfill shows up the next trading day.
-const HIGH_52W_PREFIX = 'high52w:';
-const HIGH_52W_TTL_SECONDS = 36 * 60 * 60;
+// Built once per trading date by the VM (ensureHigh52wCache) and keyed by it,
+// so it rolls over with no invalidation; readers fold in today's move. The
+// per-portfolio chart series lives under its own key so the landing page reads
+// only the small summary. A same-day backfill shows up the next trading day.
+const HIGH_52W_PREFIX = 'high52w:v2:';
+const HIGH_52W_TTL_SECONDS = 4 * 24 * 60 * 60; // outlives a long weekend's single key
 
-export async function getHigh52wFromRedis(tradingDate: string): Promise<Record<string, High52w> | null> {
+export async function getHigh52wFromRedis(tradingDate: string): Promise<Record<string, High52wState> | null> {
   try {
-    return await redis.get<Record<string, High52w>>(`${HIGH_52W_PREFIX}${tradingDate}`);
+    return await redis.get<Record<string, High52wState>>(`${HIGH_52W_PREFIX}${tradingDate}`);
   } catch (error) {
     console.error('Redis getHigh52w error:', error);
     return null;
   }
 }
 
-export async function setHigh52wInRedis(tradingDate: string, highs: Record<string, High52w>): Promise<void> {
+export async function getHigh52wSeriesFromRedis(tradingDate: string, portfolioId: string): Promise<High52wPoint[] | null> {
   try {
-    await redis.set(`${HIGH_52W_PREFIX}${tradingDate}`, highs, { ex: HIGH_52W_TTL_SECONDS });
+    return await redis.get<High52wPoint[]>(`${HIGH_52W_PREFIX}${tradingDate}:${portfolioId.toLowerCase()}`);
   } catch (error) {
-    console.error('Redis setHigh52w error:', error);
+    console.error('Redis getHigh52wSeries error:', error);
+    return null;
   }
+}
+
+// Series first, so a reader that finds the summary also finds its series.
+export async function setHigh52wInRedis(
+  tradingDate: string,
+  states: Record<string, High52wState>,
+  series: Record<string, High52wPoint[]>,
+): Promise<void> {
+  for (const [pid, points] of Object.entries(series)) {
+    await redis.set(`${HIGH_52W_PREFIX}${tradingDate}:${pid}`, points, { ex: HIGH_52W_TTL_SECONDS });
+  }
+  await redis.set(`${HIGH_52W_PREFIX}${tradingDate}`, states, { ex: HIGH_52W_TTL_SECONDS });
 }

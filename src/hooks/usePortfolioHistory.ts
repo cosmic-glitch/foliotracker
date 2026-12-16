@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import type { High52wState, High52wPoint } from '../utils/high52w';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -27,6 +28,9 @@ export interface PortfolioHistoryResponse {
   displayName: string | null;
   allocationOnly: boolean;
   days: HistoryDay[];
+  // From 52W high, cash flows excluded (null for allocation-only viewers or
+  // while the server's daily cache is cold).
+  high52w: (High52wState & { points: High52wPoint[] }) | null;
 }
 
 export async function fetchPortfolioHistory(
@@ -50,6 +54,7 @@ export async function fetchPortfolioHistory(
     displayName: json.displayName ?? null,
     allocationOnly: !!json.allocationOnly,
     days: json.days ?? [],
+    high52w: json.high52w ?? null,
   };
 }
 

@@ -117,15 +117,19 @@ export interface PortfolioData {
   // can show "since Nov 20" for portfolios with <30 days of recorded history.
   thirtyDayWindowStart?: string | null;
   thirtyDayWindowEnd?: string | null;
-  // From 52W high headline (raw value, not flow-adjusted — utils/high52w.ts),
-  // built from Portfolio History + today's live value. Null while that history
-  // loads (fetched only in the '52w' view) or when none exists yet.
-  // high52wDate is null when today's value is the high; high52wSince is the
-  // first recorded day in the window (< 52 weeks back for newer portfolios).
+  // From 52W high headline, cash flows excluded (api/_lib/high-52w.ts): $ is
+  // market P&L since the high, % the TWR drawdown. Null while it loads
+  // (fetched only in the '52w' view) or when the server has none yet.
+  // high52wDate is null when today is the high; high52wSince is the first
+  // recorded day in the window (< 52 weeks back for newer portfolios).
+  // high52wValue / high52wLiveValue: the chart's High line and live point,
+  // in the same restated dollars as its series.
   totalHigh52wChange?: number | null;
   totalHigh52wChangePercent?: number | null;
   high52wDate?: string | null;
   high52wSince?: string | null;
+  high52wValue?: number | null;
+  high52wLiveValue?: number | null;
   totalGain: number | null;
   totalGainPercent: number | null;
   holdings: Holding[];

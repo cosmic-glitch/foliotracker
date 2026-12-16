@@ -28,6 +28,9 @@ interface PerformanceChartProps {
   // window's first day.
   benchmarks?: BenchmarkSeries[];
   previousCloseValue?: number | null;
+  // 52W only: the High reference line (the TWR high, in the series' restated
+  // dollars — not necessarily the series max).
+  highValue?: number | null;
 }
 
 interface ChartDataPoint {
@@ -219,7 +222,7 @@ function CustomTooltip({ active, payload, overlay }: CustomTooltipProps) {
   );
 }
 
-export function PerformanceChart({ data, isLoading, chartView, onViewChange, currentValue, benchmarks, previousCloseValue }: PerformanceChartProps) {
+export function PerformanceChart({ data, isLoading, chartView, onViewChange, currentValue, benchmarks, previousCloseValue, highValue }: PerformanceChartProps) {
   const [isMobile, setIsMobile] = useState(() => (
     typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches
   ));
@@ -277,7 +280,7 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
       // or since portfolio creation for newer portfolios), so keep every point
       // to guarantee chart[0] matches the headline and benchmark anchor. Only
       // apply the client-clock 30-day filter to legacy snapshots.
-      // 52W: usePortfolioData already windowed the raw daily closes.
+      // 52W: the server already windowed the series.
       let sourceData = data;
       if (!isFlowAdjusted30D && chartView === '30D') {
         const cutoffDate = new Date();
@@ -459,8 +462,9 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
 
   // Calculate min/max for Y axis with some padding
   const values = chartData.map((d) => d.value);
-  // 52W marks the window's high (the value the headline measures from).
-  const high52w = chartView === '52W' ? Math.max(...values) : null;
+  // 52W marks the high the headline measures from.
+  const high52w = chartView === '52W' && highValue != null && Number.isFinite(highValue) ? highValue : null;
+  if (high52w !== null) values.push(high52w);
   if (overlayActive) {
     values.push(overlayBase!);
     for (const point of chartData) {

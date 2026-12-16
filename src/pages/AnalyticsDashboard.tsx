@@ -118,13 +118,11 @@ interface AnalyticsData {
 interface FeatureUsage {
   features: {
     event: string;
-    opens: number;
-    uniqueVisitors: number;
-    portfolioPageVisitors: number;
-    byPortfolio: Record<string, { opens: number; uniqueVisitors: number }>;
+    loggedInUsers: number; // all-time
+    loggedInOpens: number; // all-time
+    byPortfolio: Record<string, { opens: number; uniqueVisitors: number }>; // windowed, all visitors
   }[];
   portfolioVisitors: Record<string, number>;
-  totalPortfolioVisitors: number;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -603,8 +601,10 @@ const FEATURE_LABELS: Record<string, [string, string]> = {
 };
 
 function FeatureUsagePanel({ data }: { data: FeatureUsage }) {
-  const { features, portfolioVisitors, totalPortfolioVisitors } = data;
-  const anyOpens = features.some((f) => f.opens > 0);
+  const { features, portfolioVisitors } = data;
+  const anyOpens =
+    features.some((f) => f.loggedInOpens > 0) ||
+    features.some((f) => Object.keys(f.byPortfolio).length > 0);
 
   // Portfolios with at least one feature open, busiest first.
   const opensByPortfolio = new Map<string, number>();
@@ -618,7 +618,7 @@ function FeatureUsagePanel({ data }: { data: FeatureUsage }) {
     .map(([pid]) => pid);
 
   if (!anyOpens) {
-    return <p className="text-text-secondary text-sm">No feature opens recorded in this window yet</p>;
+    return <p className="text-text-secondary text-sm">No feature opens recorded yet</p>;
   }
 
   return (
@@ -628,42 +628,34 @@ function FeatureUsagePanel({ data }: { data: FeatureUsage }) {
           <thead>
             <tr className="text-left text-text-secondary border-b border-border">
               <th className="pb-2 font-medium">Feature</th>
-              <th className="pb-2 font-medium text-right">Opens</th>
-              <th className="pb-2 font-medium text-right">Visitors</th>
-              <th
-                className="pb-2 font-medium text-right"
-                title={`Share of the ${totalPortfolioVisitors} distinct portfolio-page visitors in this window who opened it at least once`}
-              >
-                Reach
+              <th className="pb-2 font-medium text-right" title="Distinct logged-in users who have ever opened it">
+                Logged-in users
+              </th>
+              <th className="pb-2 font-medium text-right" title="Total opens by those logged-in users">
+                Opens
               </th>
             </tr>
           </thead>
           <tbody>
             {[...features]
-              .sort((a, b) => b.uniqueVisitors - a.uniqueVisitors || b.opens - a.opens)
+              .sort((a, b) => b.loggedInUsers - a.loggedInUsers || b.loggedInOpens - a.loggedInOpens)
               .map((f) => (
                 <tr key={f.event} className="border-b border-border last:border-0">
                   <td className="py-2 text-text-primary">{FEATURE_LABELS[f.event]?.[0] ?? f.event}</td>
-                  <td className="py-2 text-text-secondary text-right">{f.opens || '-'}</td>
-                  <td className="py-2 text-text-secondary text-right">{f.uniqueVisitors || '-'}</td>
-                  <td className="py-2 text-text-primary text-right font-medium">
-                    {totalPortfolioVisitors > 0 && f.portfolioPageVisitors > 0
-                      ? `${Math.round((f.portfolioPageVisitors / totalPortfolioVisitors) * 100)}%`
-                      : '-'}
-                  </td>
+                  <td className="py-2 text-text-primary text-right font-medium">{f.loggedInUsers || '-'}</td>
+                  <td className="py-2 text-text-secondary text-right">{f.loggedInOpens || '-'}</td>
                 </tr>
               ))}
           </tbody>
         </table>
         <p className="text-xs text-text-secondary mt-2">
-          Visitors = distinct logged-in viewers, or IPs when anonymous. Reach is out of {totalPortfolioVisitors}{' '}
-          portfolio-page visitors; CG and Changes are only shown on some portfolios, so their reach understates
-          interest.
+          All-time, logged-in users only (anonymous visitors excluded); follows the Include AV toggle, not the day
+          range.
         </p>
       </div>
 
       <div className="overflow-x-auto">
-        <h3 className="text-sm font-medium text-text-secondary mb-2">Opens by portfolio</h3>
+        <h3 className="text-sm font-medium text-text-secondary mb-2">Opens by portfolio (this range, all visitors)</h3>
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-text-secondary border-b border-border">

@@ -1543,24 +1543,21 @@ export interface AnalyticsAggregation {
   featureUsage: FeatureUsage;
 }
 
-// Feature Usage panel: how often each non-default tab / page / modal is opened,
-// and on which portfolios. A visitor is viewer_id when logged in, else IP (same
-// identity the anonymous panels use). Windowed like the rest of the dashboard;
-// counting started when the events shipped (no backfill). Bot UAs dropped.
+// Feature Usage panel: which non-default tabs / pages / modals get opened.
+// loggedInUsers/loggedInOpens are ALL-TIME and count logged-in viewers only
+// (the owner's question is "how many users know this exists") — like Share Link
+// Access they ignore the `days` window, but they honor excludeViewerIds.
+// byPortfolio is windowed and counts every visitor (viewer_id, else IP); bot
+// UAs dropped. Counting started when the events shipped (no backfill).
 export interface FeatureUsage {
   features: {
     event: string;                // one of FEATURE_EVENTS
-    opens: number;
-    uniqueVisitors: number;
-    // Distinct visitors on portfolio pages only (landing opens excluded) — the
-    // reach numerator over totalPortfolioVisitors. Differs only for modal:ticker.
-    portfolioPageVisitors: number;
+    loggedInUsers: number;        // distinct viewer_ids that ever opened it
+    loggedInOpens: number;        // total opens by those viewers
     byPortfolio: Record<string, { opens: number; uniqueVisitors: number }>; // key: portfolio id or LANDING_PORTFOLIO
   }[];
-  // Distinct visitors who viewed each portfolio detail page in the window —
-  // the reach denominator. totalPortfolioVisitors is distinct across all of them.
+  // Distinct visitors who viewed each portfolio detail page in the window.
   portfolioVisitors: Record<string, number>;
-  totalPortfolioVisitors: number;
 }
 
 // Per-share-link access, grouped by the portfolio the links belong to. Stats are
@@ -1928,7 +1925,7 @@ export async function getAnalyticsData(
   // inputs: every share link plus every share-link-attributed view. Share links
   // are few, but attributed views can exceed the 1000-row cap over time, so page
   // those too.
-  const [shareLinksRes, linkedEvents] = await Promise.all([
+  const [shareLinksRes, linkedEvents, loggedInFeatureEvents] = await Promise.all([
     supabase.from('share_links').select('*'),
     fetchAllAnalyticsRows<any>((from, to) =>
       supabase
@@ -1936,6 +1933,16 @@ export async function getAnalyticsData(
         .select('share_link_id, ip_address, created_at, city, region, country, id')
         .not('share_link_id', 'is', null)
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
+    // All-time logged-in feature opens for Feature Usage (see FeatureUsage).
+    fetchAllAnalyticsRows<{ event_type: string; viewer_id: string }>((from, to) =>
+      supabase
+        .from('analytics_events')
+        .select('event_type, viewer_id')
+        .in('event_type', FEATURE_EVENTS as unknown as string[])
+        .not('viewer_id', 'is', null)
         .order('id', { ascending: false })
         .range(from, to)
     ),
@@ -2169,46 +2176,48 @@ export async function getAnalyticsData(
   const visitorKey = (e: { viewer_id: string | null; ip_address: string | null }) =>
     e.viewer_id ? `v:${e.viewer_id.toLowerCase()}` : `ip:${e.ip_address ?? 'unknown'}`;
   const portfolioVisitorSets = new Map<string, Set<string>>();
-  const allPortfolioVisitors = new Set<string>();
   for (const e of views) {
     if (!e.portfolio_id || isBotEvent(e)) continue;
-    const key = visitorKey(e);
     const pid = e.portfolio_id.toLowerCase();
     if (!portfolioVisitorSets.has(pid)) portfolioVisitorSets.set(pid, new Set());
-    portfolioVisitorSets.get(pid)!.add(key);
-    allPortfolioVisitors.add(key);
+    portfolioVisitorSets.get(pid)!.add(visitorKey(e));
   }
   const featureEventSet = new Set<string>(FEATURE_EVENTS);
-  const featureAgg = new Map<string, { opens: number; visitors: Set<string>; pageVisitors: Set<string>; byPortfolio: Map<string, { opens: number; visitors: Set<string> }> }>();
+  const featureAgg = new Map<string, { byPortfolio: Map<string, { opens: number; visitors: Set<string> }> }>();
   for (const e of allEvents) {
     if (!featureEventSet.has(e.event_type) || isBotEvent(e)) continue;
     const key = visitorKey(e);
     const pid = e.portfolio_id ? e.portfolio_id.toLowerCase() : LANDING_PORTFOLIO;
     let f = featureAgg.get(e.event_type);
-    if (!f) featureAgg.set(e.event_type, (f = { opens: 0, visitors: new Set(), pageVisitors: new Set(), byPortfolio: new Map() }));
-    f.opens++;
-    f.visitors.add(key);
-    if (pid !== LANDING_PORTFOLIO) f.pageVisitors.add(key);
+    if (!f) featureAgg.set(e.event_type, (f = { byPortfolio: new Map() }));
     let p = f.byPortfolio.get(pid);
     if (!p) f.byPortfolio.set(pid, (p = { opens: 0, visitors: new Set() }));
     p.opens++;
     p.visitors.add(key);
   }
+  const loggedInAgg = new Map<string, { opens: number; users: Set<string> }>();
+  for (const e of loggedInFeatureEvents) {
+    const viewer = e.viewer_id.toLowerCase();
+    if (excluded.has(viewer)) continue;
+    let a = loggedInAgg.get(e.event_type);
+    if (!a) loggedInAgg.set(e.event_type, (a = { opens: 0, users: new Set() }));
+    a.opens++;
+    a.users.add(viewer);
+  }
   const featureUsage: FeatureUsage = {
     features: FEATURE_EVENTS.map((event) => {
       const f = featureAgg.get(event);
+      const a = loggedInAgg.get(event);
       return {
         event,
-        opens: f?.opens ?? 0,
-        uniqueVisitors: f?.visitors.size ?? 0,
-        portfolioPageVisitors: f?.pageVisitors.size ?? 0,
+        loggedInUsers: a?.users.size ?? 0,
+        loggedInOpens: a?.opens ?? 0,
         byPortfolio: Object.fromEntries(
           Array.from(f?.byPortfolio ?? []).map(([pid, p]) => [pid, { opens: p.opens, uniqueVisitors: p.visitors.size }])
         ),
       };
     }),
     portfolioVisitors: Object.fromEntries(Array.from(portfolioVisitorSets).map(([pid, set]) => [pid, set.size])),
-    totalPortfolioVisitors: allPortfolioVisitors.size,
   };
 
   return {

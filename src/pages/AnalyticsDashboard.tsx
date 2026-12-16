@@ -118,7 +118,7 @@ interface AnalyticsData {
 interface FeatureUsage {
   features: {
     event: string;
-    loggedInUsers: number; // all-time
+    loggedInUsers: string[]; // all-time, sorted viewer_ids
     loggedInOpens: number; // all-time
     byPortfolio: Record<string, { opens: number; uniqueVisitors: number }>; // windowed, all visitors
   }[];
@@ -628,8 +628,8 @@ function FeatureUsagePanel({ data }: { data: FeatureUsage }) {
           <thead>
             <tr className="text-left text-text-secondary border-b border-border">
               <th className="pb-2 font-medium">Feature</th>
-              <th className="pb-2 font-medium text-right" title="Distinct logged-in users who have ever opened it">
-                Logged-in users
+              <th className="pb-2 font-medium" title="Logged-in users who have ever opened it">
+                Used by
               </th>
               <th className="pb-2 font-medium text-right" title="Total opens by those logged-in users">
                 Opens
@@ -638,12 +638,27 @@ function FeatureUsagePanel({ data }: { data: FeatureUsage }) {
           </thead>
           <tbody>
             {[...features]
-              .sort((a, b) => b.loggedInUsers - a.loggedInUsers || b.loggedInOpens - a.loggedInOpens)
+              .sort((a, b) => b.loggedInUsers.length - a.loggedInUsers.length || b.loggedInOpens - a.loggedInOpens)
               .map((f) => (
                 <tr key={f.event} className="border-b border-border last:border-0">
-                  <td className="py-2 text-text-primary">{FEATURE_LABELS[f.event]?.[0] ?? f.event}</td>
-                  <td className="py-2 text-text-primary text-right font-medium">{f.loggedInUsers || '-'}</td>
-                  <td className="py-2 text-text-secondary text-right">{f.loggedInOpens || '-'}</td>
+                  <td className="py-2 pr-4 text-text-primary align-top whitespace-nowrap">{FEATURE_LABELS[f.event]?.[0] ?? f.event}</td>
+                  <td className="py-2 pr-4">
+                    {f.loggedInUsers.length > 0 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {f.loggedInUsers.map((u) => (
+                          <span
+                            key={u}
+                            className="px-1.5 py-0.5 rounded bg-border/60 text-text-primary text-xs font-medium"
+                          >
+                            {u.toUpperCase()}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-text-secondary">-</span>
+                    )}
+                  </td>
+                  <td className="py-2 text-text-secondary text-right align-top">{f.loggedInOpens || '-'}</td>
                 </tr>
               ))}
           </tbody>

@@ -1552,7 +1552,7 @@ export interface AnalyticsAggregation {
 export interface FeatureUsage {
   features: {
     event: string;                // one of FEATURE_EVENTS
-    loggedInUsers: number;        // distinct viewer_ids that ever opened it
+    loggedInUsers: string[];      // distinct viewer_ids that ever opened it, sorted
     loggedInOpens: number;        // total opens by those viewers
     byPortfolio: Record<string, { opens: number; uniqueVisitors: number }>; // key: portfolio id or LANDING_PORTFOLIO
   }[];
@@ -2210,7 +2210,7 @@ export async function getAnalyticsData(
       const a = loggedInAgg.get(event);
       return {
         event,
-        loggedInUsers: a?.users.size ?? 0,
+        loggedInUsers: a ? Array.from(a.users).sort() : [],
         loggedInOpens: a?.opens ?? 0,
         byPortfolio: Object.fromEntries(
           Array.from(f?.byPortfolio ?? []).map(([pid, p]) => [pid, { opens: p.opens, uniqueVisitors: p.visitors.size }])

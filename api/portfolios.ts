@@ -56,7 +56,10 @@ async function loadHigh52w(): Promise<Record<string, High52w>> {
   if (cached) return cached;
   try {
     const highs = await getDailyValueHighs(shiftDateKey(tradingDate, -HIGH_52W_LOOKBACK_DAYS));
-    await setHigh52wInRedis(tradingDate, highs);
+    // An empty result is more likely a bad read than no history anywhere —
+    // don't pin it for the day. (Tonight's close needs no refresh: after the
+    // close today's live value equals it, and fromHigh52w folds that in.)
+    if (Object.keys(highs).length > 0) await setHigh52wInRedis(tradingDate, highs);
     return highs;
   } catch (e) {
     console.warn('[high52w] could not read portfolio_daily_values:', e);

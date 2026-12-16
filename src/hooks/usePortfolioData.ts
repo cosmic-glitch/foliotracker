@@ -21,11 +21,13 @@ function chartViewToTimeframe(c: ChartView): Timeframe {
   return c === '1D' ? 'day' : c === '30D' ? '30d' : '52w';
 }
 
-// Local-calendar 'YYYY-MM-DD', `daysBack` days ago.
-function localDateKey(daysBack: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - daysBack);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// ET-calendar 'YYYY-MM-DD', `daysBack` days before today — the same clock as
+// the server's 52W cutoff, so landing and detail agree in any time zone.
+function etDateKey(daysBack: number): string {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+  const d = new Date(`${today}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - daysBack);
+  return d.toISOString().slice(0, 10);
 }
 
 // A ticker's own distance below its 52-week high at `price` (≤ 0; a price
@@ -270,7 +272,7 @@ export function usePortfolioData(
   const high52wSeries = useMemo((): HistoricalDataPoint[] => {
     const days = dailyValuesQuery.data?.days;
     if (!days) return [];
-    const cutoff = localDateKey(HIGH_52W_LOOKBACK_DAYS);
+    const cutoff = etDateKey(HIGH_52W_LOOKBACK_DAYS);
     return days
       .filter((d) => d.date >= cutoff && d.totalValue != null)
       .map((d) => ({ date: d.date, value: d.totalValue as number }));

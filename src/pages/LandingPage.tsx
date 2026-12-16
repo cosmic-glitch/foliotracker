@@ -33,6 +33,10 @@ function formatCompactChange(value: number): string {
   return `${sign}$${Math.round(abs)}`;
 }
 
+// What the rows measure: the global 1D/30D timeframe, or this page's own From
+// ATH switch (cash flows excluded — api/_lib/ath.ts), which overrides it.
+type RowView = Timeframe | 'ath';
+
 // The day-change % a row actually displays, honoring the extended-hours basis
 // and the active 1D/30D timeframe. Factored out so the "Top today" leader calc
 // and the per-row render below read from one source and can't drift apart.
@@ -41,17 +45,17 @@ function formatCompactChange(value: number): string {
 function getDisplayChangePercent(
   p: Portfolio,
   showExtendedHours: boolean,
-  timeframe: Timeframe,
+  timeframe: RowView,
 ): number | null {
   if (timeframe === '30d') {
     return showExtendedHours
       ? p.thirtyDayChangePercent
       : p.regularThirtyDayChangePercent ?? p.thirtyDayChangePercent;
   }
-  if (timeframe === '52w') {
+  if (timeframe === 'ath') {
     const pct = showExtendedHours
-      ? p.high52wChangePercent
-      : p.regularHigh52wChangePercent ?? p.high52wChangePercent;
+      ? p.athChangePercent
+      : p.regularAthChangePercent ?? p.athChangePercent;
     return pct ?? null;
   }
   // 1D: a funds-only portfolio whose NAV hasn't repriced today has an unknown
@@ -82,17 +86,17 @@ function getDisplayValue(p: Portfolio, showExtendedHours: boolean): number {
 function getDisplayDayChange(
   p: Portfolio,
   showExtendedHours: boolean,
-  timeframe: Timeframe,
+  timeframe: RowView,
 ): number | null {
   if (timeframe === '30d') {
     return showExtendedHours
       ? p.thirtyDayChange
       : p.regularThirtyDayChange ?? p.thirtyDayChange;
   }
-  if (timeframe === '52w') {
+  if (timeframe === 'ath') {
     const change = showExtendedHours
-      ? p.high52wChange
-      : p.regularHigh52wChange ?? p.high52wChange;
+      ? p.athChange
+      : p.regularAthChange ?? p.athChange;
     return change ?? null;
   }
   if (p.dayChangeUnknown) return null;
@@ -110,7 +114,7 @@ function getDisplayDayChange(
 function getRankMetric(
   p: Portfolio,
   showExtendedHours: boolean,
-  timeframe: Timeframe,
+  timeframe: RowView,
 ): number | null {
   if (isDemoPortfolio(p)) return null;
   if (isFullyBlurred(p)) return null;
@@ -346,7 +350,11 @@ export function LandingPage() {
   const [showPermissions, setShowPermissions] = useState(false);
   // Which timeframe drives the change column (1D vs 30D). Toggled from
   // UserMenu's "30-Day View" row; persisted by TimeframeContext.
-  const { timeframe } = useTimeframe();
+  const { timeframe: globalTimeframe } = useTimeframe();
+  // Landing-only From ATH switch on the Users tab row; page-local like the
+  // At Close switch, so every load starts on the global timeframe.
+  const [fromAth, setFromAth] = useState(false);
+  const timeframe: RowView = fromAth ? 'ath' : globalTimeframe;
 
   // Shared list query (same key + fetcher the compare page uses, so the two
   // pages can't poison each other's cache with divergent shapes).
@@ -579,8 +587,9 @@ export function LandingPage() {
                 upcoming strips above, so they read as a matched stack. A folder tab
                 (users icon + "Users") juts from the card's top-left; the rows
                 fill the card body below. The timeframe toggle that once lived in
-                this header now lives in UserMenu's "30-Day View" / "From 52W
-                High" rows — same setting, promoted to a global preference. */}
+                this header now lives in UserMenu's "30-Day View" row — same
+                setting, promoted to a global preference; the From ATH switch
+                beside the tab is this page's own. */}
             <div aria-label="Tracked portfolios">
               {/* Folder tab jutting from the card's top-left — users icon +
                   label, no bottom border, z-10 so it paints over the card body's
@@ -595,13 +604,27 @@ export function LandingPage() {
                       Users
                     </span>
                   </div>
-                  {/* Names the non-default views so the rows' figures read
-                      right (every From-52W-high figure is ≤ 0). */}
-                  {timeframe !== 'day' && (
-                    <span className="pb-1.5 text-[11px] md:text-xs text-text-secondary whitespace-nowrap truncate">
-                      {timeframe === '30d' ? 'Past 30 days' : 'From 52-week high'}
-                    </span>
-                  )}
+                  {/* From ATH switch: the rows' move vs each portfolio's
+                      all-time high. The other side names what the rows show
+                      otherwise (the global 1D/30D view). */}
+                  <div role="group" aria-label="Users view" className="mb-1.5 flex rounded-full border border-border bg-card p-0.5">
+                    {[
+                      { label: globalTimeframe === '30d' ? '30D' : 'Today', ath: false },
+                      { label: 'From ATH', ath: true },
+                    ].map((o) => (
+                      <button
+                        key={o.label}
+                        type="button"
+                        aria-pressed={fromAth === o.ath}
+                        onClick={() => setFromAth(o.ath)}
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap transition-colors ${
+                          fromAth === o.ath ? 'bg-card-hover text-text-primary' : 'text-text-secondary hover:text-text-primary'
+                        }`}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 {/* Fallback home for the switch when the movers strip is
                     hidden (quiet day) — it normally sits on the movers tab row,

@@ -144,7 +144,7 @@ function App() {
   const benchmarks = useBenchmarkSeries(
     benchmarkSlots,
     chartView,
-    !!data && !isAllocationOnly && chartView !== '52W',
+    !!data && !isAllocationOnly,
   );
   const previousCloseValue = data?.previousCloseValue ?? null;
 
@@ -316,17 +316,13 @@ function App() {
                   thirtyDayChangePercent={data.totalThirtyDayChangePercent}
                   thirtyDayWindowStart={data.thirtyDayWindowStart}
                   thirtyDayWindowEnd={data.thirtyDayWindowEnd}
-                  high52wChange={data.totalHigh52wChange}
-                  high52wChangePercent={data.totalHigh52wChangePercent}
-                  high52wDate={data.high52wDate}
-                  high52wSince={data.high52wSince}
                   totalGain={data.totalGain}
                   totalGainPercent={data.totalGainPercent}
                   peakPotentialValue={Math.max(
                     computePeakPotentialTotal(data.holdings),
                     data.totalValue,
                   )}
-                  timeframe={chartView === '30D' ? '30d' : chartView === '52W' ? '52w' : 'day'}
+                  timeframe={chartView === '30D' ? '30d' : 'day'}
                 />
                 {/* 1D/30D is a global setting toggled from UserMenu's
                     "30-Day View" row; nothing inline above the chart. The
@@ -338,13 +334,8 @@ function App() {
                     isLoading={isHistoryLoading}
                     chartView={chartView}
                     onViewChange={setChartView}
-                    // 52W plots closes restated with later cash flows, so its
-                    // live point is the last close moved by today's change.
-                    currentValue={chartView === '52W' ? data.high52wLiveValue ?? undefined : data.totalValue}
-                    // No fund overlay on the 52W chart (its fund series would
-                    // need a year of closes; 6mo is what's fetched).
-                    benchmarks={chartView === '52W' ? undefined : benchmarks}
-                    highValue={data.high52wValue}
+                    currentValue={data.totalValue}
+                    benchmarks={benchmarks}
                     previousCloseValue={previousCloseValue}
                   />
                 </div>

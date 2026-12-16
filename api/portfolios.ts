@@ -29,7 +29,7 @@ import { refreshPortfolioSnapshot } from './_lib/snapshot.js';
 import { dayTotals } from './_lib/day-flows.js';
 import { computeThirtyDayMetrics } from './_lib/thirty-day.js';
 import { isMarketOpen, getCurrentTradingSessionRange } from './_lib/cache.js';
-import { fromHigh52w, EMPTY_FROM_HIGH_52W } from './_lib/high-52w.js';
+import { fromAth, EMPTY_FROM_ATH } from './_lib/ath.js';
 import {
   getAllSnapshotsFromRedis,
   getPortfoliosFromRedis,
@@ -41,7 +41,7 @@ import {
   decrementPortfolioCount,
   deleteSnapshotFromRedis,
   deletePortfolioFromRedis,
-  getHigh52wFromRedis,
+  getAthFromRedis,
 } from './_lib/redis.js';
 
 const MAX_PORTFOLIOS = 10;
@@ -807,9 +807,9 @@ export default async function handler(
         console.log(`[TIMING] portfolios.ts getAllPortfolioSnapshots (fallback): ${Date.now() - t0}ms`);
       }
       const snapshotMap = new Map(snapshots.map((s) => [s.portfolio_id, s]));
-      // From 52W high states, built daily by the VM (high-52w.ts). A cold
-      // cache leaves the figures "—" until its next tick.
-      const high52wMap = (await getHigh52wFromRedis(getCurrentTradingSessionRange().tradingDate)) ?? {};
+      // From ATH states, built daily by the VM (ath.ts). A cold cache leaves
+      // the figures "—" until its next tick.
+      const athMap = (await getAthFromRedis(getCurrentTradingSessionRange().tradingDate)) ?? {};
 
       // Build response with visibility checks.
       // Three cases per row:
@@ -873,15 +873,15 @@ export default async function handler(
           const regularThirtyDayChange = reg30d.change;
           const regularThirtyDayChangePercent = reg30d.changePercent;
 
-          // From 52W high, cash flows excluded: the cached year of TWR steps
-          // plus today's trade-aware move (high-52w.ts).
-          const high52w = high52wMap[portfolio.id];
-          const ext52w = snapshot
-            ? fromHigh52w(high52w, snapshot.day_change, snapshot.day_change_percent)
-            : EMPTY_FROM_HIGH_52W;
-          const reg52w = snapshot
-            ? fromHigh52w(high52w, regularDayChange, regularDayChangePercent)
-            : EMPTY_FROM_HIGH_52W;
+          // From ATH, cash flows excluded: the cached history of TWR steps
+          // plus today's trade-aware move (ath.ts).
+          const ath = athMap[portfolio.id];
+          const extAth = snapshot
+            ? fromAth(ath, snapshot.day_change, snapshot.day_change_percent)
+            : EMPTY_FROM_ATH;
+          const regAth = snapshot
+            ? fromAth(ath, regularDayChange, regularDayChangePercent)
+            : EMPTY_FROM_ATH;
 
           if (hideAllValues) {
             return {
@@ -898,11 +898,10 @@ export default async function handler(
               regularThirtyDayChange: null,
               regularThirtyDayChangePercent: null,
               thirtyDayWindowStart: null,
-              high52wChange: null,
-              high52wChangePercent: null,
-              regularHigh52wChange: null,
-              regularHigh52wChangePercent: null,
-              high52wSince: null,
+              athChange: null,
+              athChangePercent: null,
+              regularAthChange: null,
+              regularAthChangePercent: null,
               dayChangeUnknown: false,
             };
           }
@@ -926,11 +925,10 @@ export default async function handler(
               regularThirtyDayChange: null,
               regularThirtyDayChangePercent,
               thirtyDayWindowStart,
-              high52wChange: null,
-              high52wChangePercent: ext52w.changePercent,
-              regularHigh52wChange: null,
-              regularHigh52wChangePercent: reg52w.changePercent,
-              high52wSince: ext52w.since,
+              athChange: null,
+              athChangePercent: extAth.changePercent,
+              regularAthChange: null,
+              regularAthChangePercent: regAth.changePercent,
               dayChangeUnknown,
               lastUpdated: snapshot?.updated_at,
             };
@@ -951,11 +949,10 @@ export default async function handler(
               regularThirtyDayChange,
               regularThirtyDayChangePercent,
               thirtyDayWindowStart,
-              high52wChange: ext52w.change,
-              high52wChangePercent: ext52w.changePercent,
-              regularHigh52wChange: reg52w.change,
-              regularHigh52wChangePercent: reg52w.changePercent,
-              high52wSince: ext52w.since,
+              athChange: extAth.change,
+              athChangePercent: extAth.changePercent,
+              regularAthChange: regAth.change,
+              regularAthChangePercent: regAth.changePercent,
               dayChangeUnknown,
               lastUpdated: snapshot.updated_at,
             };
@@ -976,11 +973,10 @@ export default async function handler(
             regularThirtyDayChange: null,
             regularThirtyDayChangePercent: null,
             thirtyDayWindowStart: null,
-            high52wChange: null,
-            high52wChangePercent: null,
-            regularHigh52wChange: null,
-            regularHigh52wChangePercent: null,
-            high52wSince: null,
+            athChange: null,
+            athChangePercent: null,
+            regularAthChange: null,
+            regularAthChangePercent: null,
             dayChangeUnknown: false,
           };
         })

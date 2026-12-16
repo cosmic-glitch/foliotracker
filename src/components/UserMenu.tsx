@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User, ChevronDown, Pencil, Settings, LogOut, Link2, CalendarRange, Mountain, Scale, History, SlidersHorizontal } from 'lucide-react';
+import { User, ChevronDown, Pencil, Settings, LogOut, Link2, CalendarRange, Scale, History, SlidersHorizontal } from 'lucide-react';
 import { CustomizeSheet } from './CustomizeSheet';
 import { useTimeframe } from '../context/TimeframeContext';
 
@@ -20,9 +20,7 @@ export function UserMenu({ loggedInAs, onEdit, onPermissions, onShare, onLogout,
   const menuRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const [customizeOpen, setCustomizeOpen] = useState(false);
-  const { timeframe, setTimeframe } = useTimeframe();
-  // The two view rows are mutually exclusive; unchecking either returns to 1D.
-  const toggleView = (view: '30d' | '52w') => setTimeframe(timeframe === view ? 'day' : view);
+  const { timeframe, toggleTimeframe } = useTimeframe();
 
   useEffect(() => {
     if (!open) return;
@@ -108,11 +106,10 @@ export function UserMenu({ loggedInAs, onEdit, onPermissions, onShare, onLogout,
             Portfolio History
           </button>
           <div className="mx-3 my-1 border-t border-border" />
-          {/* Global view — drives the landing list, the portfolio page's
-              TotalValue headline, the chart and the holdings Chg columns
-              together. 1D is the default when neither row is checked. */}
+          {/* Global 1D/30D view — drives the landing list, the portfolio
+              page's TotalValue headline, and the chart together. */}
           <button
-            onClick={() => toggleView('30d')}
+            onClick={toggleTimeframe}
             className="w-full px-4 py-2.5 flex items-center gap-3 text-sm text-text-primary hover:bg-card-hover transition-colors"
           >
             <CalendarRange className="w-4 h-4 text-text-secondary" />
@@ -125,21 +122,7 @@ export function UserMenu({ loggedInAs, onEdit, onPermissions, onShare, onLogout,
               {timeframe === '30d' && '✓'}
             </span>
           </button>
-          <button
-            onClick={() => toggleView('52w')}
-            className="w-full px-4 py-2.5 flex items-center gap-3 text-sm text-text-primary hover:bg-card-hover transition-colors"
-          >
-            <Mountain className="w-4 h-4 text-text-secondary" />
-            From 52W High
-            <span className={`ml-auto w-4 h-4 rounded border flex items-center justify-center text-xs ${
-              timeframe === '52w'
-                ? 'bg-accent border-accent text-white'
-                : 'border-border'
-            }`}>
-              {timeframe === '52w' && '✓'}
-            </span>
-          </button>
-          {/* Set-and-forget preferences (benchmarks, theme). The check rows
+          {/* Set-and-forget preferences (benchmarks, theme). The two check rows
               above stay one tap since they get flipped often. */}
           <button
             onClick={() => { setOpen(false); setCustomizeOpen(true); }}

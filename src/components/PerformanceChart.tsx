@@ -28,9 +28,6 @@ interface PerformanceChartProps {
   // window's first day.
   benchmarks?: BenchmarkSeries[];
   previousCloseValue?: number | null;
-  // 52W only: the High reference line (the TWR high, in the series' restated
-  // dollars — not necessarily the series max).
-  highValue?: number | null;
 }
 
 interface ChartDataPoint {
@@ -57,11 +54,7 @@ interface ChartDataPoint {
 // How long a fund's last bar is held past its stamp: one 5-minute bar on 1D;
 // on 30D long enough to carry Friday's close through a holiday weekend to
 // today's point (stamped at local midnight).
-const BENCHMARK_HOLD_MS: Record<ChartView, number> = {
-  '1D': 5 * 60 * 1000,
-  '30D': 4 * 24 * 60 * 60 * 1000,
-  '52W': 4 * 24 * 60 * 60 * 1000,
-};
+const BENCHMARK_HOLD_MS: Record<ChartView, number> = { '1D': 5 * 60 * 1000, '30D': 4 * 24 * 60 * 60 * 1000 };
 
 // The fund's close at time t, undefined before its first bar and more than
 // BENCHMARK_HOLD_MS past its last. 1D interpolates between 5-minute bars (what the drawn
@@ -80,7 +73,7 @@ function benchmarkCloseAt(points: BenchmarkPoint[], t: number, view: ChartView):
   const a = points[lo];
   const b = points[lo + 1];
   if (!b) return t - a.t <= BENCHMARK_HOLD_MS[view] ? a.close : undefined;
-  if (view !== '1D') return a.close;
+  if (view === '30D') return a.close;
   return a.close + ((b.close - a.close) * (t - a.t)) / (b.t - a.t);
 }
 
@@ -222,7 +215,7 @@ function CustomTooltip({ active, payload, overlay }: CustomTooltipProps) {
   );
 }
 
-export function PerformanceChart({ data, isLoading, chartView, onViewChange, currentValue, benchmarks, previousCloseValue, highValue }: PerformanceChartProps) {
+export function PerformanceChart({ data, isLoading, chartView, onViewChange, currentValue, benchmarks, previousCloseValue }: PerformanceChartProps) {
   const [isMobile, setIsMobile] = useState(() => (
     typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches
   ));
@@ -280,9 +273,8 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
       // or since portfolio creation for newer portfolios), so keep every point
       // to guarantee chart[0] matches the headline and benchmark anchor. Only
       // apply the client-clock 30-day filter to legacy snapshots.
-      // 52W: the server already windowed the series.
       let sourceData = data;
-      if (!isFlowAdjusted30D && chartView === '30D') {
+      if (!isFlowAdjusted30D) {
         const cutoffDate = new Date();
         cutoffDate.setDate(cutoffDate.getDate() - 30);
         const cutoffDateStr = `${cutoffDate.getFullYear()}-${String(cutoffDate.getMonth() + 1).padStart(2, '0')}-${String(cutoffDate.getDate()).padStart(2, '0')}`;
@@ -462,9 +454,6 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
 
   // Calculate min/max for Y axis with some padding
   const values = chartData.map((d) => d.value);
-  // 52W marks the high the headline measures from.
-  const high52w = chartView === '52W' && highValue != null && Number.isFinite(highValue) ? highValue : null;
-  if (high52w !== null) values.push(high52w);
   if (overlayActive) {
     values.push(overlayBase!);
     for (const point of chartData) {
@@ -668,15 +657,6 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
                 )}
                 {showPctAxis && (
                   <ReferenceLine y={overlayBase!} stroke="#94a3b8" strokeOpacity={0.5} strokeDasharray="3 4" />
-                )}
-                {high52w !== null && (
-                  <ReferenceLine
-                    y={high52w}
-                    stroke="#94a3b8"
-                    strokeOpacity={0.6}
-                    strokeDasharray="3 4"
-                    label={{ value: 'High', position: 'insideTopLeft', fill: '#94a3b8', fontSize: tickFontSize }}
-                  />
                 )}
                 <Tooltip content={<CustomTooltip overlay={overlayActive ? { base: overlayBase!, series: overlaySeries } : null} />} />
                 {overlaySeries.map(({ symbol, color }) => (

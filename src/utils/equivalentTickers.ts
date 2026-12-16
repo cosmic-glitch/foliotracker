@@ -100,17 +100,6 @@ function mergeHoldings(holdings: Holding[], group: string[]): Holding {
     ? holdings.reduce((sum, h) => sum + (h.thirtyDayChangePercent ?? 0) * h.value, 0) / totalValue
     : null;
 
-  // From 52W high: same all-or-nothing merge as 30D.
-  const allHaveHigh52w = holdings.every(
-    (h) => h.high52wChange != null && h.high52wChangePercent != null,
-  );
-  const high52wChange = allHaveHigh52w
-    ? holdings.reduce((sum, h) => sum + (h.high52wChange ?? 0), 0)
-    : null;
-  const high52wChangePercent = allHaveHigh52w && totalValue > 0
-    ? holdings.reduce((sum, h) => sum + (h.high52wChangePercent ?? 0) * h.value, 0) / totalValue
-    : null;
-
   // Cost basis and profit/loss - sum if all non-null
   const allHaveCostBasis = holdings.every((h) => h.costBasis !== null);
   const costBasis = allHaveCostBasis
@@ -143,8 +132,6 @@ function mergeHoldings(holdings: Holding[], group: string[]): Holding {
     dayChangePercent,
     thirtyDayChange,
     thirtyDayChangePercent,
-    high52wChange,
-    high52wChangePercent,
     // Merged anchor isn't well-defined for mixed-anchor groups. The hook's
     // regular-hours recompute runs on the un-consolidated holdings list
     // upstream, so this field isn't consumed downstream of consolidation.

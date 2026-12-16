@@ -25,14 +25,13 @@ export interface Portfolio {
   regularThirtyDayChange: number | null;
   regularThirtyDayChangePercent: number | null;
   thirtyDayWindowStart: string | null;
-  // From 52W high (api/_lib/high-52w.ts): raw value vs the best daily close of
-  // the past 52 weeks (or of whatever history exists — `high52wSince`), ≤ 0.
-  // Optional: absent from responses cached before the feature shipped.
-  high52wChange?: number | null;
-  high52wChangePercent?: number | null;
-  regularHigh52wChange?: number | null;
-  regularHigh52wChangePercent?: number | null;
-  high52wSince?: string | null;
+  // From ATH (api/_lib/ath.ts): market P&L / TWR drawdown since the
+  // all-time high, cash flows excluded, ≤ 0. Null while the server's daily
+  // cache is cold. Optional: absent from responses cached before it shipped.
+  athChange?: number | null;
+  athChangePercent?: number | null;
+  regularAthChange?: number | null;
+  regularAthChangePercent?: number | null;
   is_private: boolean;
   visibility: 'public' | 'private' | 'selective';
   // When TRUE, restricted viewers still receive day-change % (no $ total).

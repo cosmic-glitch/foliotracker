@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 
-// Global 1D / 30D / From-52W-high view setting, surfaced as check rows in UserMenu. One source of truth
+// Global 1D/30D view setting, surfaced as a check row in UserMenu. One source of truth
 // means the landing page's Users table and a portfolio's TotalValue headline
 // + chart all stay in sync.
 //
@@ -16,11 +16,12 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 // Logged-out viewers don't see UserMenu today (same as Theme), so they always get the 1D default — an accepted limitation,
 // consistent with the other view settings.
 
-export type Timeframe = 'day' | '30d' | '52w';
+export type Timeframe = 'day' | '30d';
 
 interface TimeframeContextType {
   timeframe: Timeframe;
   setTimeframe: (next: Timeframe) => void;
+  toggleTimeframe: () => void;
 }
 
 const TimeframeContext = createContext<TimeframeContextType | undefined>(undefined);
@@ -46,8 +47,12 @@ export function TimeframeProvider({ children }: { children: ReactNode }) {
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, []);
 
+  const toggleTimeframe = () => {
+    setTimeframe(timeframe === 'day' ? '30d' : 'day');
+  };
+
   return (
-    <TimeframeContext.Provider value={{ timeframe, setTimeframe }}>
+    <TimeframeContext.Provider value={{ timeframe, setTimeframe, toggleTimeframe }}>
       {children}
     </TimeframeContext.Provider>
   );

@@ -10,12 +10,12 @@
 // Usage:
 //   source .env.local && npx tsx scripts/refresh-snapshots.ts
 //   source .env.local && npx tsx scripts/refresh-snapshots.ts --force   # bypass gating
-//   ... refresh-snapshots.ts --force --high52w   # also rebuild today's From-52W-high cache
+//   ... refresh-snapshots.ts --force --ath   # also rebuild today's From ATH cache
 
 import { refreshAllSnapshots, recordDailyValues } from '../api/_lib/snapshot.js';
 import { deleteExpiredSessions } from '../api/_lib/db.js';
 import { isLiveMarketSession } from '../api/_lib/cache.js';
-import { ensureHigh52wCache } from '../api/_lib/high-52w-cache.js';
+import { ensureAthCache } from '../api/_lib/ath-cache.js';
 
 function shouldRunNow(now: Date): boolean {
   if (isLiveMarketSession(now)) return true;
@@ -54,14 +54,14 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   }
 
-  // From 52W high: built once per trading date (a Redis read on every other
-  // tick). Best-effort — a failure leaves the landing figures "—" and the next
+  // Landing page From ATH: built once per trading date (a Redis read on every
+  // other tick). Best-effort — a failure leaves the figures "—" and the next
   // tick retries, so it doesn't fail the run.
   try {
-    const built = await ensureHigh52wCache(now, process.argv.includes('--high52w'));
-    if (built > 0) console.log(`[${new Date().toISOString()}] built 52W-high cache for ${built} portfolios`);
+    const built = await ensureAthCache(now, process.argv.includes('--ath'));
+    if (built > 0) console.log(`[${new Date().toISOString()}] built ATH cache for ${built} portfolios`);
   } catch (err) {
-    console.warn('ensureHigh52wCache failed:', err);
+    console.warn('ensureAthCache failed:', err);
   }
 }
 

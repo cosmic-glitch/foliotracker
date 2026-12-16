@@ -5,30 +5,18 @@ import { isLiveMarketSession } from '../lib/market-hours';
 import { useExtendedHours } from '../context/ExtendedHoursContext';
 import { useTimeframe, type Timeframe } from '../context/TimeframeContext';
 import { computeThirtyDayMetrics } from '../utils/thirtyDay';
-import { fromHigh52w } from '../utils/high52w';
-import { fetchPortfolioHistory, portfolioHistoryKey } from './usePortfolioHistory';
 
-export type ChartView = '1D' | '30D' | '52W';
+export type ChartView = '1D' | '30D';
 
 // The hook keeps its `'1D' | '30D'` vocabulary (PerformanceChart and the rest
 // of the file use it everywhere), but the global TimeframeContext speaks
-// `'day' | '30d' | '52w'` (matching the UserMenu rows and the legacy storage
-// key). Map at the boundary.
+// `'day' | '30d'` (matching the UserMenu row and the legacy storage key). Map
+// at the boundary.
 function timeframeToChartView(t: Timeframe): ChartView {
-  return t === 'day' ? '1D' : t === '30d' ? '30D' : '52W';
+  return t === 'day' ? '1D' : '30D';
 }
 function chartViewToTimeframe(c: ChartView): Timeframe {
-  return c === '1D' ? 'day' : c === '30D' ? '30d' : '52w';
-}
-
-// A ticker's own distance below its 52-week high at `price` (≤ 0; a price
-// past a stale high reads 0).
-function holdingFromHigh52w(h: { isStatic: boolean; shares: number; week52High: number | null }, price: number) {
-  if (h.isStatic || h.week52High == null || h.week52High <= 0 || !(price > 0)) {
-    return { high52wChange: null, high52wChangePercent: null };
-  }
-  const gap = Math.min(price - h.week52High, 0);
-  return { high52wChange: h.shares * gap, high52wChangePercent: (gap / h.week52High) * 100 };
+  return c === '1D' ? 'day' : '30d';
 }
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -249,24 +237,6 @@ export function usePortfolioData(
     refetchInterval: false,
   });
 
-  // Portfolio History rows (From 52W high) — the same query and cache as the
-  // Portfolio History page; rows change once a day, so no polling.
-  const dailyValuesQuery = useQuery({
-    queryKey: portfolioHistoryKey(portfolioId, token, loggedInAs, shareToken),
-    queryFn: () => fetchPortfolioHistory(portfolioId, token, loggedInAs, shareToken),
-    enabled: !!portfolioId && !skipChartFetch && chartView === '52W',
-    staleTime: 10 * 60 * 1000,
-  });
-
-  // The 52W window's closes restated with later cash flows (server-built,
-  // api/_lib/high-52w.ts), oldest first — whatever history exists when the
-  // portfolio is younger than a year. Today's point is added below.
-  const high52wState = dailyValuesQuery.data?.high52w ?? null;
-  const high52wSeries = useMemo(
-    (): HistoricalDataPoint[] => high52wState?.points.map((p) => ({ date: p.date, value: p.value })) ?? [],
-    [high52wState],
-  );
-
   // Intraday query - always fetched when market is open (used as ground truth for total value)
   // Include auth params in queryKey so it refetches when they change
   const intradayQuery = useQuery({
@@ -302,10 +272,9 @@ export function usePortfolioData(
     // 1D always plots the full extended day (PerformanceChart spans 4 a.m.–
     // 8 p.m.); the server's `regularData` slice is no longer used.
     if (chartView === '1D') return intradayQuery.data?.data || [];
-    if (chartView === '52W') return high52wSeries;
     // 30D uses history data
     return historyQuery.data?.data || [];
-  }, [chartView, intradayQuery.data, historyQuery.data, high52wSeries]);
+  }, [chartView, intradayQuery.data, historyQuery.data]);
 
   // Combine portfolio and chart data
   const data: PortfolioData | null = useMemo(() => {
@@ -476,14 +445,6 @@ export function usePortfolioData(
     const totalThirtyDayChange = thirtyDay.change;
     const totalThirtyDayChangePercent = thirtyDay.changePercent;
 
-    // From 52W high with cash flows excluded: the server's year of steps plus
-    // today's displayed trade-aware move (null until the daily values load;
-    // the query only runs in the 52W view). The chart's live point is the
-    // last close restated forward by that same move.
-    const high52w = fromHigh52w(high52wState, displayDayChange, displayDayChangePercent);
-    const high52wLiveValue = high52wState ? high52wState.lastValue + displayDayChange : null;
-    holdings = holdings.map((h) => ({ ...h, ...holdingFromHigh52w(h, h.currentPrice) }));
-
     return {
       portfolioId: p.portfolioId,
       displayName: p.displayName,
@@ -495,12 +456,6 @@ export function usePortfolioData(
       totalThirtyDayChangePercent,
       thirtyDayWindowStart: thirtyDay.windowStart,
       thirtyDayWindowEnd: thirtyDay.windowEnd,
-      totalHigh52wChange: high52w.change,
-      totalHigh52wChangePercent: high52w.changePercent,
-      high52wDate: high52w.highDate,
-      high52wSince: high52w.since,
-      high52wValue: high52wState?.peakValue ?? null,
-      high52wLiveValue,
       totalGain: p.totalGain,
       totalGainPercent: p.totalGainPercent,
       holdings,
@@ -514,7 +469,7 @@ export function usePortfolioData(
       changesHidden: p.changesHidden ?? false,
       visibility: p.visibility,
     };
-  }, [portfolioQuery.data, chartData, historyQuery.data?.data, historyQuery.data?.benchmark, intradayQuery.data, showExtendedHours, high52wState]);
+  }, [portfolioQuery.data, chartData, historyQuery.data?.data, historyQuery.data?.benchmark, intradayQuery.data, showExtendedHours]);
 
   // Refresh only portfolio prices (not history - it rarely changes)
   const refresh = useCallback(() => {
@@ -529,8 +484,6 @@ export function usePortfolioData(
   // Chart loading state depends on current view
   const isChartLoading = chartView === '1D'
     ? intradayQuery.isLoading
-    : chartView === '52W'
-    ? dailyValuesQuery.isLoading
     : historyQuery.isLoading;
 
   return {

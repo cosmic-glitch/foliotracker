@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query';
-import type { High52wState, High52wPoint } from '../utils/high52w';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -28,12 +27,9 @@ export interface PortfolioHistoryResponse {
   displayName: string | null;
   allocationOnly: boolean;
   days: HistoryDay[];
-  // From 52W high, cash flows excluded (null for allocation-only viewers or
-  // while the server's daily cache is cold).
-  high52w: (High52wState & { points: High52wPoint[] }) | null;
 }
 
-export async function fetchPortfolioHistory(
+async function fetchPortfolioHistory(
   portfolioId: string,
   token?: string | null,
   loggedInAs?: string | null,
@@ -54,18 +50,7 @@ export async function fetchPortfolioHistory(
     displayName: json.displayName ?? null,
     allocationOnly: !!json.allocationOnly,
     days: json.days ?? [],
-    high52w: json.high52w ?? null,
   };
-}
-
-// Shared with usePortfolioData (From 52W high reads the same rows).
-export function portfolioHistoryKey(
-  portfolioId: string,
-  token?: string | null,
-  loggedInAs?: string | null,
-  shareToken?: string | null
-) {
-  return ['portfolio', portfolioId, 'daily-values', token ?? 'no-auth', loggedInAs ?? 'no-login', shareToken ?? 'no-share'] as const;
 }
 
 export function usePortfolioHistory(
@@ -75,7 +60,7 @@ export function usePortfolioHistory(
   shareToken?: string | null
 ) {
   return useQuery({
-    queryKey: portfolioHistoryKey(portfolioId, token, loggedInAs, shareToken),
+    queryKey: ['portfolio', portfolioId, 'daily-values', token ?? 'no-auth', loggedInAs ?? 'no-login', shareToken ?? 'no-share'],
     queryFn: () => fetchPortfolioHistory(portfolioId, token, loggedInAs, shareToken),
     enabled: !!portfolioId,
     // Rows only change once a day (after the close); no need to poll.

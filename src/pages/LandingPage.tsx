@@ -604,24 +604,25 @@ export function LandingPage() {
                       Users
                     </span>
                   </div>
-                  {/* From ATH toggle: a plain text link (the cards around it
-                      are already full of pills). Its text names what a click
-                      switches to. */}
+                </div>
+                <div className="flex items-end gap-3">
+                  {/* Fallback home for the switch when the movers strip is
+                      hidden (quiet day) — it normally sits on the movers tab
+                      row, the topmost card it affects. */}
+                  {!moversVisible && sessionSwitch}
+                  {/* From ATH toggle: an underlined text link, styled like
+                      AllocationView's Exclude Static Holdings (the cards
+                      around it are already full of pills). Its text names
+                      what a click switches to. */}
                   <button
                     type="button"
                     aria-pressed={fromAth}
                     onClick={() => setFromAth(!fromAth)}
-                    className="pb-1.5 text-[12px] md:text-[13px] font-medium text-accent hover:underline underline-offset-2 whitespace-nowrap"
+                    className="pb-1.5 pr-1 text-xs md:text-[13px] font-medium text-accent underline underline-offset-2 hover:text-accent/80 transition-colors whitespace-nowrap"
                   >
-                    {fromAth
-                      ? `Back to ${globalTimeframe === '30d' ? '30-day' : "today's"} move`
-                      : 'From all-time high'}
+                    {fromAth ? `Back to ${globalTimeframe === '30d' ? '30D' : 'today'}` : 'From ATH'}
                   </button>
                 </div>
-                {/* Fallback home for the switch when the movers strip is
-                    hidden (quiet day) — it normally sits on the movers tab row,
-                    the topmost card it affects. */}
-                {!moversVisible && sessionSwitch}
               </div>
 
               {/* Card body: top-left squared to line up flush under the tab,

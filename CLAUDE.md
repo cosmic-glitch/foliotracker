@@ -79,5 +79,5 @@ set -a; source .env.local; set +a && npx tsx scripts/reset-password.ts <id> <new
 ## Workflow
 
 - **Build-only by default**: after changes, run `npm run build`. Don't deploy unless asked.
-- **Deployment = git push**: the Vercel GitHub integration auto-deploys every push to `main` to production — "commit and push" IS the deploy. Manual `vercel` CLI deploys are a fallback only.
+- **Deployment = git push**: the Vercel GitHub integration auto-deploys every push to `main` to production — "commit and push" IS the deploy. Manual `vercel` CLI deploys are a fallback only. To confirm a deploy, look for a **Production** deployment of the `main` SHA (`gh api repos/cosmic-glitch/foliotracker/deployments?sha=<sha>`): a commit pushed to a branch first can end up with only a Preview one, whose "Deployment has completed" status looks identical (happened Dec 16, 2026); a fresh push to `main` re-triggers it
 - **Build costs**: Standard build machine + on-demand concurrency disabled = $0/minute.

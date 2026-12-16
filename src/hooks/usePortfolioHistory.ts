@@ -29,7 +29,7 @@ export interface PortfolioHistoryResponse {
   days: HistoryDay[];
 }
 
-async function fetchPortfolioHistory(
+export async function fetchPortfolioHistory(
   portfolioId: string,
   token?: string | null,
   loggedInAs?: string | null,
@@ -53,6 +53,16 @@ async function fetchPortfolioHistory(
   };
 }
 
+// Shared with usePortfolioData (From 52W high reads the same rows).
+export function portfolioHistoryKey(
+  portfolioId: string,
+  token?: string | null,
+  loggedInAs?: string | null,
+  shareToken?: string | null
+) {
+  return ['portfolio', portfolioId, 'daily-values', token ?? 'no-auth', loggedInAs ?? 'no-login', shareToken ?? 'no-share'] as const;
+}
+
 export function usePortfolioHistory(
   portfolioId: string,
   token?: string | null,
@@ -60,7 +70,7 @@ export function usePortfolioHistory(
   shareToken?: string | null
 ) {
   return useQuery({
-    queryKey: ['portfolio', portfolioId, 'daily-values', token ?? 'no-auth', loggedInAs ?? 'no-login', shareToken ?? 'no-share'],
+    queryKey: portfolioHistoryKey(portfolioId, token, loggedInAs, shareToken),
     queryFn: () => fetchPortfolioHistory(portfolioId, token, loggedInAs, shareToken),
     enabled: !!portfolioId,
     // Rows only change once a day (after the close); no need to poll.

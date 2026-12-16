@@ -3,19 +3,27 @@ import type { Holding } from '../types/portfolio';
 import { ArrowUpDown, ChartLine, ChevronDown, ChevronUp } from 'lucide-react';
 import { formatCurrency, formatChange, formatPercent, formatPrice, formatLargeValue, formatPERatio, formatPctTo52WeekHigh, formatMarginOrGrowth } from '../utils/formatters';
 import { consolidateHoldings } from '../utils/equivalentTickers';
-import { useTimeframe } from '../context/TimeframeContext';
+import { useTimeframe, type Timeframe } from '../context/TimeframeContext';
 import { TickerDetailModal } from './TickerDetailModal';
 import { useTickerDetailParam } from '../hooks/useTickerDetailParam';
 
 // Resolve which change pair drives the "Chg %" / "Chg $" columns for the
-// active global timeframe. Returns null when the snapshot lacks 30D data
+// active global timeframe (1D, 30D, or From 52W high). Returns null when the
+// snapshot lacks 30D data
 // (older snapshots written before pass 2, or new tickers without history).
 // Static holdings get 0/0 from the snapshot — fine to render as empty since
 // the existing `!== 0` gate already collapses them.
 function activeChange(
   holding: Holding,
-  timeframe: 'day' | '30d',
+  timeframe: Timeframe,
 ): { change: number | null; percent: number | null } {
+  if (timeframe === '52w') {
+    // The ticker's own distance below its 52-week high (usePortfolioData).
+    return {
+      change: holding.high52wChange ?? null,
+      percent: holding.high52wChangePercent ?? null,
+    };
+  }
   if (timeframe === '30d') {
     return {
       change: holding.thirtyDayChange,
@@ -56,7 +64,7 @@ function getDefaultSortDirection(column: SortColumn): SortDirection {
 function getSortValue(
   holding: Holding,
   column: SortColumn,
-  timeframe: 'day' | '30d',
+  timeframe: Timeframe,
 ): string | number | null {
   switch (column) {
     case 'ticker':

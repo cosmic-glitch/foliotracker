@@ -20,6 +20,7 @@ import {
   recordSnapshotError,
   getAnalyticsData,
   getTodayViewCount,
+  getDailyValueHighs,
   type Visibility,
   type DbPortfolioListItem,
   type DbPortfolioSnapshot,
@@ -28,7 +29,8 @@ import { getSymbolInfo, getQuote } from './_lib/yahoo.js';
 import { refreshPortfolioSnapshot } from './_lib/snapshot.js';
 import { dayTotals } from './_lib/day-flows.js';
 import { computeThirtyDayMetrics } from './_lib/thirty-day.js';
-import { isMarketOpen } from './_lib/cache.js';
+import { isMarketOpen, getCurrentTradingSessionRange, shiftDateKey } from './_lib/cache.js';
+import { fromHigh52w, EMPTY_FROM_HIGH_52W, HIGH_52W_LOOKBACK_DAYS, type High52w } from './_lib/high-52w.js';
 import {
   getAllSnapshotsFromRedis,
   getPortfoliosFromRedis,
@@ -40,9 +42,30 @@ import {
   decrementPortfolioCount,
   deleteSnapshotFromRedis,
   deletePortfolioFromRedis,
+  getHigh52wFromRedis,
+  setHigh52wInRedis,
 } from './_lib/redis.js';
 
 const MAX_PORTFOLIOS = 10;
+
+// Every portfolio's 52-week high close (From 52W high), read-through cached per
+// trading date. Best-effort: a failed read leaves the figure "—".
+async function loadHigh52w(): Promise<Record<string, High52w>> {
+  const { tradingDate } = getCurrentTradingSessionRange();
+  const cached = await getHigh52wFromRedis(tradingDate);
+  if (cached) return cached;
+  try {
+    const highs = await getDailyValueHighs(shiftDateKey(tradingDate, -HIGH_52W_LOOKBACK_DAYS));
+    // An empty result is more likely a bad read than no history anywhere —
+    // don't pin it for the day. (Tonight's close needs no refresh: after the
+    // close today's live value equals it, and fromHigh52w folds that in.)
+    if (Object.keys(highs).length > 0) await setHigh52wInRedis(tradingDate, highs);
+    return highs;
+  } catch (e) {
+    console.warn('[high52w] could not read portfolio_daily_values:', e);
+    return {};
+  }
+}
 
 // Legacy format (string-based input)
 interface LegacyHoldingInput {
@@ -805,6 +828,7 @@ export default async function handler(
         console.log(`[TIMING] portfolios.ts getAllPortfolioSnapshots (fallback): ${Date.now() - t0}ms`);
       }
       const snapshotMap = new Map(snapshots.map((s) => [s.portfolio_id, s]));
+      const high52wMap = await loadHigh52w();
 
       // Build response with visibility checks.
       // Three cases per row:
@@ -868,6 +892,12 @@ export default async function handler(
           const regularThirtyDayChange = reg30d.change;
           const regularThirtyDayChangePercent = reg30d.changePercent;
 
+          // From 52W high: raw value vs the best daily close (no flow
+          // adjustment — see high-52w.ts).
+          const high52w = high52wMap[portfolio.id];
+          const ext52w = snapshot ? fromHigh52w(high52w, snapshot.total_value) : EMPTY_FROM_HIGH_52W;
+          const reg52w = snapshot ? fromHigh52w(high52w, regularTotalValue) : EMPTY_FROM_HIGH_52W;
+
           if (hideAllValues) {
             return {
               ...portfolio,
@@ -883,6 +913,11 @@ export default async function handler(
               regularThirtyDayChange: null,
               regularThirtyDayChangePercent: null,
               thirtyDayWindowStart: null,
+              high52wChange: null,
+              high52wChangePercent: null,
+              regularHigh52wChange: null,
+              regularHigh52wChangePercent: null,
+              high52wSince: null,
               dayChangeUnknown: false,
             };
           }
@@ -906,6 +941,11 @@ export default async function handler(
               regularThirtyDayChange: null,
               regularThirtyDayChangePercent,
               thirtyDayWindowStart,
+              high52wChange: null,
+              high52wChangePercent: ext52w.changePercent,
+              regularHigh52wChange: null,
+              regularHigh52wChangePercent: reg52w.changePercent,
+              high52wSince: ext52w.since,
               dayChangeUnknown,
               lastUpdated: snapshot?.updated_at,
             };
@@ -926,6 +966,11 @@ export default async function handler(
               regularThirtyDayChange,
               regularThirtyDayChangePercent,
               thirtyDayWindowStart,
+              high52wChange: ext52w.change,
+              high52wChangePercent: ext52w.changePercent,
+              regularHigh52wChange: reg52w.change,
+              regularHigh52wChangePercent: reg52w.changePercent,
+              high52wSince: ext52w.since,
               dayChangeUnknown,
               lastUpdated: snapshot.updated_at,
             };
@@ -946,6 +991,11 @@ export default async function handler(
             regularThirtyDayChange: null,
             regularThirtyDayChangePercent: null,
             thirtyDayWindowStart: null,
+            high52wChange: null,
+            high52wChangePercent: null,
+            regularHigh52wChange: null,
+            regularHigh52wChangePercent: null,
+            high52wSince: null,
             dayChangeUnknown: false,
           };
         })

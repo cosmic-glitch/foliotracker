@@ -144,7 +144,7 @@ function App() {
   const benchmarks = useBenchmarkSeries(
     benchmarkSlots,
     chartView,
-    !!data && !isAllocationOnly,
+    !!data && !isAllocationOnly && chartView !== '52W',
   );
   const previousCloseValue = data?.previousCloseValue ?? null;
 
@@ -316,13 +316,17 @@ function App() {
                   thirtyDayChangePercent={data.totalThirtyDayChangePercent}
                   thirtyDayWindowStart={data.thirtyDayWindowStart}
                   thirtyDayWindowEnd={data.thirtyDayWindowEnd}
+                  high52wChange={data.totalHigh52wChange}
+                  high52wChangePercent={data.totalHigh52wChangePercent}
+                  high52wDate={data.high52wDate}
+                  high52wSince={data.high52wSince}
                   totalGain={data.totalGain}
                   totalGainPercent={data.totalGainPercent}
                   peakPotentialValue={Math.max(
                     computePeakPotentialTotal(data.holdings),
                     data.totalValue,
                   )}
-                  timeframe={chartView === '30D' ? '30d' : 'day'}
+                  timeframe={chartView === '30D' ? '30d' : chartView === '52W' ? '52w' : 'day'}
                 />
                 {/* 1D/30D is a global setting toggled from UserMenu's
                     "30-Day View" row; nothing inline above the chart. The
@@ -335,7 +339,10 @@ function App() {
                     chartView={chartView}
                     onViewChange={setChartView}
                     currentValue={data.totalValue}
-                    benchmarks={benchmarks}
+                    // No fund overlay on the 52W chart: it plots raw
+                    // balances (deposits included), so a % comparison would
+                    // mislead.
+                    benchmarks={chartView === '52W' ? undefined : benchmarks}
                     previousCloseValue={previousCloseValue}
                   />
                 </div>

@@ -14,6 +14,11 @@ export interface Holding {
   thirtyDayChange: number | null;
   thirtyDayChangePercent: number | null;
   thirtyDayAnchorPrice: number | null;
+  // From 52W high (the global '52w' view): the ticker's own distance below its
+  // 52-week high — shares × (price − high) and the % — set by usePortfolioData.
+  // Null for static holdings and tickers without a 52-week high.
+  high52wChange?: number | null;
+  high52wChangePercent?: number | null;
   isStatic: boolean;
   instrumentType: string;
   costBasis: number | null;
@@ -112,6 +117,15 @@ export interface PortfolioData {
   // can show "since Nov 20" for portfolios with <30 days of recorded history.
   thirtyDayWindowStart?: string | null;
   thirtyDayWindowEnd?: string | null;
+  // From 52W high headline (raw value, not flow-adjusted — utils/high52w.ts),
+  // built from Portfolio History + today's live value. Null while that history
+  // loads (fetched only in the '52w' view) or when none exists yet.
+  // high52wDate is null when today's value is the high; high52wSince is the
+  // first recorded day in the window (< 52 weeks back for newer portfolios).
+  totalHigh52wChange?: number | null;
+  totalHigh52wChangePercent?: number | null;
+  high52wDate?: string | null;
+  high52wSince?: string | null;
   totalGain: number | null;
   totalGainPercent: number | null;
   holdings: Holding[];

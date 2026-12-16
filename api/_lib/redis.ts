@@ -1,6 +1,7 @@
 import { Redis } from '@upstash/redis';
 import { createHash } from 'crypto';
 import type { DbPortfolioSnapshot, DbPortfolio, DbPriceCache, DbPortfolioListItem, Visibility } from './db.js';
+import type { High52w } from './high-52w.js';
 
 // Initialize Redis client
 // Note: env var names have extra prefix from Vercel integration
@@ -327,4 +328,31 @@ export async function setAuthCache(kind: AuthCacheKind, id: string, value: unkno
 export async function deleteAuthCache(kind: AuthCacheKind, ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   await redis.del(...ids.map((id) => authCacheKey(kind, id)));
+}
+
+// ============================================
+// 52-week highs (From 52W high on the landing page)
+// ============================================
+
+// Keyed by the active trading date, so it rolls over once a day without any
+// invalidation: past closes don't change, and today's own value is folded in
+// live by fromHigh52w. A same-day backfill shows up the next trading day.
+const HIGH_52W_PREFIX = 'high52w:';
+const HIGH_52W_TTL_SECONDS = 36 * 60 * 60;
+
+export async function getHigh52wFromRedis(tradingDate: string): Promise<Record<string, High52w> | null> {
+  try {
+    return await redis.get<Record<string, High52w>>(`${HIGH_52W_PREFIX}${tradingDate}`);
+  } catch (error) {
+    console.error('Redis getHigh52w error:', error);
+    return null;
+  }
+}
+
+export async function setHigh52wInRedis(tradingDate: string, highs: Record<string, High52w>): Promise<void> {
+  try {
+    await redis.set(`${HIGH_52W_PREFIX}${tradingDate}`, highs, { ex: HIGH_52W_TTL_SECONDS });
+  } catch (error) {
+    console.error('Redis setHigh52w error:', error);
+  }
 }

@@ -48,6 +48,12 @@ function getDisplayChangePercent(
       ? p.thirtyDayChangePercent
       : p.regularThirtyDayChangePercent ?? p.thirtyDayChangePercent;
   }
+  if (timeframe === '52w') {
+    const pct = showExtendedHours
+      ? p.high52wChangePercent
+      : p.regularHigh52wChangePercent ?? p.high52wChangePercent;
+    return pct ?? null;
+  }
   // 1D: a funds-only portfolio whose NAV hasn't repriced today has an unknown
   // day move (the stale-NAV reset zeroed it). Return null — not a flat 0% —
   // so the row renders "—" and is skipped from the "Top today" leader, rather
@@ -82,6 +88,12 @@ function getDisplayDayChange(
     return showExtendedHours
       ? p.thirtyDayChange
       : p.regularThirtyDayChange ?? p.thirtyDayChange;
+  }
+  if (timeframe === '52w') {
+    const change = showExtendedHours
+      ? p.high52wChange
+      : p.regularHigh52wChange ?? p.high52wChange;
+    return change ?? null;
   }
   if (p.dayChangeUnknown) return null;
   return showExtendedHours
@@ -567,8 +579,8 @@ export function LandingPage() {
                 upcoming strips above, so they read as a matched stack. A folder tab
                 (users icon + "Users") juts from the card's top-left; the rows
                 fill the card body below. The timeframe toggle that once lived in
-                this header now lives in UserMenu's "30-Day View" row — same
-                setting, promoted to a global preference. */}
+                this header now lives in UserMenu's "30-Day View" / "From 52W
+                High" rows — same setting, promoted to a global preference. */}
             <div aria-label="Tracked portfolios">
               {/* Folder tab jutting from the card's top-left — users icon +
                   label, no bottom border, z-10 so it paints over the card body's
@@ -576,11 +588,20 @@ export function LandingPage() {
                   movers/upcoming strips' tabs, including the shared fixed width
                   (w-36) that keeps all three tabs at a constant width. */}
               <div className="flex items-end justify-between gap-2">
-                <div className="relative z-10 flex w-36 items-center gap-1.5 bg-card border border-border border-b-0 rounded-t-xl px-3 py-1.5">
-                  <Users className="w-3.5 h-3.5 text-text-secondary" aria-hidden />
-                  <span className="text-[13px] md:text-sm font-semibold text-text-primary whitespace-nowrap">
-                    Users
-                  </span>
+                <div className="flex items-end gap-2 min-w-0">
+                  <div className="relative z-10 flex w-36 shrink-0 items-center gap-1.5 bg-card border border-border border-b-0 rounded-t-xl px-3 py-1.5">
+                    <Users className="w-3.5 h-3.5 text-text-secondary" aria-hidden />
+                    <span className="text-[13px] md:text-sm font-semibold text-text-primary whitespace-nowrap">
+                      Users
+                    </span>
+                  </div>
+                  {/* Names the non-default views so the rows' figures read
+                      right (every From-52W-high figure is ≤ 0). */}
+                  {timeframe !== 'day' && (
+                    <span className="pb-1.5 text-[11px] md:text-xs text-text-secondary whitespace-nowrap truncate">
+                      {timeframe === '30d' ? 'Past 30 days' : 'From 52-week high'}
+                    </span>
+                  )}
                 </div>
                 {/* Fallback home for the switch when the movers strip is
                     hidden (quiet day) — it normally sits on the movers tab row,

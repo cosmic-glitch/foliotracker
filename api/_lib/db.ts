@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { getAuthCache, setAuthCache, deleteAuthCache } from './redis.js';
 import type { ClosedTodayLine } from './day-flows.js';
+import { computeHigh52w, type High52w } from './high-52w.js';
 
 const supabaseUrl = process.env.SUPABASE_URL!;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_KEY!;
@@ -1412,6 +1413,38 @@ export async function getRecentPortfolioDailyValues(
     }
   } catch (e) {
     console.warn('[daily-values] could not read recent portfolio_daily_values:', e);
+  }
+  return out;
+}
+
+// Each portfolio's highest daily close since `sinceDate` (From 52W high,
+// high-52w.ts). Selects only the three narrow columns — the holdings JSONB is
+// what makes portfolio_daily_values heavy. Throws on a read error; the caller
+// treats the figure as unavailable.
+export async function getDailyValueHighs(sinceDate: string): Promise<Record<string, High52w>> {
+  const byPortfolio = new Map<string, { date: string; total_value: number }[]>();
+  const PAGE_SIZE = 1000;
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from('portfolio_daily_values')
+      .select('portfolio_id, date, total_value')
+      .gte('date', sinceDate)
+      .order('date', { ascending: true })
+      .order('portfolio_id', { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+    for (const r of data) {
+      const list = byPortfolio.get(r.portfolio_id) ?? [];
+      list.push({ date: r.date, total_value: Number(r.total_value) });
+      byPortfolio.set(r.portfolio_id, list);
+    }
+    if (data.length < PAGE_SIZE) break;
+  }
+  const out: Record<string, High52w> = {};
+  for (const [pid, rows] of byPortfolio) {
+    const high = computeHigh52w(rows);
+    if (high) out[pid] = high;
   }
   return out;
 }

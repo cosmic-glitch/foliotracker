@@ -351,7 +351,7 @@ export function LandingPage() {
   // Which timeframe drives the change column (1D vs 30D). Toggled from
   // UserMenu's "30-Day View" row; persisted by TimeframeContext.
   const { timeframe: globalTimeframe } = useTimeframe();
-  // Landing-only From ATH switch on the Users tab row; page-local like the
+  // Landing-only From ATH link on the Users tab row; page-local like the
   // At Close switch, so every load starts on the global timeframe.
   const [fromAth, setFromAth] = useState(false);
   const timeframe: RowView = fromAth ? 'ath' : globalTimeframe;
@@ -588,7 +588,7 @@ export function LandingPage() {
                 (users icon + "Users") juts from the card's top-left; the rows
                 fill the card body below. The timeframe toggle that once lived in
                 this header now lives in UserMenu's "30-Day View" row — same
-                setting, promoted to a global preference; the From ATH switch
+                setting, promoted to a global preference; the From ATH link
                 beside the tab is this page's own. */}
             <div aria-label="Tracked portfolios">
               {/* Folder tab jutting from the card's top-left — users icon +
@@ -604,27 +604,19 @@ export function LandingPage() {
                       Users
                     </span>
                   </div>
-                  {/* From ATH switch: the rows' move vs each portfolio's
-                      all-time high. The other side names what the rows show
-                      otherwise (the global 1D/30D view). */}
-                  <div role="group" aria-label="Users view" className="mb-1.5 flex rounded-full border border-border bg-card p-0.5">
-                    {[
-                      { label: globalTimeframe === '30d' ? '30D' : 'Today', ath: false },
-                      { label: 'From ATH', ath: true },
-                    ].map((o) => (
-                      <button
-                        key={o.label}
-                        type="button"
-                        aria-pressed={fromAth === o.ath}
-                        onClick={() => setFromAth(o.ath)}
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap transition-colors ${
-                          fromAth === o.ath ? 'bg-card-hover text-text-primary' : 'text-text-secondary hover:text-text-primary'
-                        }`}
-                      >
-                        {o.label}
-                      </button>
-                    ))}
-                  </div>
+                  {/* From ATH toggle: a plain text link (the cards around it
+                      are already full of pills). Its text names what a click
+                      switches to. */}
+                  <button
+                    type="button"
+                    aria-pressed={fromAth}
+                    onClick={() => setFromAth(!fromAth)}
+                    className="pb-1.5 text-[12px] md:text-[13px] font-medium text-accent hover:underline underline-offset-2 whitespace-nowrap"
+                  >
+                    {fromAth
+                      ? `Back to ${globalTimeframe === '30d' ? '30-day' : "today's"} move`
+                      : 'From all-time high'}
+                  </button>
                 </div>
                 {/* Fallback home for the switch when the movers strip is
                     hidden (quiet day) — it normally sits on the movers tab row,

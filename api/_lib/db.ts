@@ -90,13 +90,16 @@ export interface DbPortfolioListItem {
   is_private: boolean;
   visibility: Visibility;
   allocation_public: boolean;
+  // Manually set in the DB (no UI) to drop an inactive portfolio from the
+  // landing page list and movers; its URL keeps working (migration 018).
+  hidden_from_landing?: boolean;
 }
 
 // Portfolio functions
 export async function getPortfolios(): Promise<DbPortfolioListItem[]> {
   const { data, error } = await supabase
     .from('portfolios')
-    .select('id, display_name, created_at, is_private, visibility, allocation_public')
+    .select('id, display_name, created_at, is_private, visibility, allocation_public, hidden_from_landing')
     .order('created_at', { ascending: true });
 
   if (error) throw error;

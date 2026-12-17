@@ -57,6 +57,7 @@ async function buildInput(): Promise<HoldingInput[]> {
 
   // Publicly-visible portfolios only (same gate as computeMarketMovers).
   const publicIds = portfolios
+    .filter((p) => !p.hidden_from_landing)
     .filter((p) => p.visibility === 'public' || (p.allocation_public ?? true))
     .map((p) => p.id);
 

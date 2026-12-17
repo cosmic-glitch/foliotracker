@@ -783,6 +783,9 @@ export default async function handler(
         // Cache for next time
         await setPortfoliosInRedis(portfolios);
       }
+      // Inactive portfolios flagged hidden_from_landing drop out of the list,
+      // the movers and every landing total; their own page stays reachable.
+      portfolios = portfolios.filter((p) => !(p.hidden_from_landing ?? false));
 
       // Get count - try Redis first, then DB
       t0 = Date.now();

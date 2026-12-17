@@ -32,6 +32,8 @@ export interface CachedPortfolio {
   // the list cache (setPortfoliosInRedis) never carries them.
   gains_owner_only?: boolean;
   changes_owner_only?: boolean;
+  // List cache only (setPortfoliosInRedis); read with `?? false`.
+  hidden_from_landing?: boolean;
 }
 
 /**
@@ -175,6 +177,7 @@ export async function setPortfoliosInRedis(portfolios: DbPortfolioListItem[]): P
       is_private: p.is_private,
       visibility: p.visibility,
       allocation_public: p.allocation_public,
+      hidden_from_landing: p.hidden_from_landing,
     }));
     await redis.set(PORTFOLIOS_LIST_KEY, cached);
   } catch (error) {

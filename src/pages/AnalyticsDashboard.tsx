@@ -105,7 +105,13 @@ interface AnalyticsData {
     lastVisitAt: string;
     dailyCounts: Record<string, number>;
   }[];
-  viewerDeviceBreakdown: { viewer_id: string; desktop: number; mobile: number }[];
+  viewerDeviceBreakdown: {
+    viewer_id: string;
+    desktop: number;
+    mobile: number;
+    lastDevice?: string | null;
+    lastSeenAt?: string | null;
+  }[];
   portfolioActivityByDay: {
     portfolio_id: string;
     dailyCounts: Record<string, number>;
@@ -1329,7 +1335,8 @@ export function AnalyticsDashboard() {
                         <th className="text-left py-2 pr-4 text-text-secondary font-medium">Viewer</th>
                         <th className="text-right py-2 px-4 text-text-secondary font-medium">🖥️ Desktop</th>
                         <th className="text-right py-2 px-4 text-text-secondary font-medium">📱 Mobile</th>
-                        <th className="text-right py-2 pl-4 text-text-secondary font-medium">% Mobile</th>
+                        <th className="text-right py-2 px-4 text-text-secondary font-medium">% Mobile</th>
+                        <th className="text-left py-2 pl-4 text-text-secondary font-medium">Latest device</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1350,8 +1357,13 @@ export function AnalyticsDashboard() {
                             </td>
                             <td className="text-right py-2 px-4 text-text-secondary">{row.desktop}</td>
                             <td className="text-right py-2 px-4 text-text-secondary">{row.mobile}</td>
-                            <td className="text-right py-2 pl-4 text-text-secondary">
+                            <td className="text-right py-2 px-4 text-text-secondary">
                               {total > 0 ? `${pctMobile}%` : '—'}
+                            </td>
+                            <td className="py-2 pl-4 text-text-secondary whitespace-nowrap">
+                              {row.lastDevice
+                                ? `${row.lastDevice}${row.lastSeenAt ? ` · ${formatRelativeTime(row.lastSeenAt)}` : ''}`
+                                : '—'}
                             </td>
                           </tr>
                         );
@@ -1366,9 +1378,10 @@ export function AnalyticsDashboard() {
                             <td className="py-2 pr-4 text-text-primary font-semibold">Total</td>
                             <td className="text-right py-2 px-4 text-text-primary font-semibold">{totalDesktop}</td>
                             <td className="text-right py-2 px-4 text-text-primary font-semibold">{totalMobile}</td>
-                            <td className="text-right py-2 pl-4 text-text-primary font-semibold">
+                            <td className="text-right py-2 px-4 text-text-primary font-semibold">
                               {grand > 0 ? `${pctMobile}%` : '—'}
                             </td>
+                            <td className="py-2 pl-4" />
                           </tr>
                         );
                       })()}

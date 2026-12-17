@@ -1537,7 +1537,15 @@ export interface AnalyticsAggregation {
     lastVisitAt: string;    // ISO timestamp of the most recent event in the window
     dailyCounts: Record<string, number>;
   }[];
-  viewerDeviceBreakdown: { viewer_id: string; desktop: number; mobile: number }[];
+  viewerDeviceBreakdown: {
+    viewer_id: string;
+    desktop: number;
+    mobile: number;
+    // Device of the viewer's most recent view/login in the window, e.g.
+    // "iPhone · iOS 18 · Safari". Null for the pooled anonymous row.
+    lastDevice: string | null;
+    lastSeenAt: string | null;
+  }[];
   portfolioActivityByDay: {
     portfolio_id: string;
     dailyCounts: Record<string, number>;
@@ -1715,6 +1723,56 @@ function getDeviceType(userAgent: string | null): string {
 
   // Desktop (default)
   return 'Desktop';
+}
+
+// Human-readable "Device · OS · Browser" from a user agent. Best-effort: Apple
+// freezes the macOS version (and iPadOS desktop-mode reports as a Mac), and
+// Windows 10/11 share "NT 10.0", so those show no version.
+export function describeUserAgent(userAgent: string | null): string | null {
+  if (!userAgent) return null;
+  const ua = userAgent;
+  let device: string;
+  let os: string | null = null;
+  let m: RegExpMatchArray | null;
+  if (/iPhone|iPod/.test(ua)) {
+    device = 'iPhone';
+    m = ua.match(/OS (\d+)[_.]\d+/);
+    os = m ? `iOS ${m[1]}` : 'iOS';
+  } else if (/iPad/.test(ua)) {
+    device = 'iPad';
+    m = ua.match(/OS (\d+)[_.]\d+/);
+    os = m ? `iPadOS ${m[1]}` : 'iPadOS';
+  } else if (/Android/.test(ua)) {
+    device = /Mobile/.test(ua) ? 'Android phone' : 'Android tablet';
+    m = ua.match(/Android (\d+)/);
+    os = m ? `Android ${m[1]}` : 'Android';
+  } else if (/Macintosh|Mac OS X/.test(ua)) {
+    device = 'Mac';
+    os = 'macOS';
+  } else if (/Windows/.test(ua)) {
+    device = 'PC';
+    os = 'Windows';
+  } else if (/CrOS/.test(ua)) {
+    device = 'Chromebook';
+    os = 'ChromeOS';
+  } else if (/Linux/.test(ua)) {
+    device = 'PC';
+    os = 'Linux';
+  } else {
+    device = 'Unknown device';
+  }
+
+  let browser: string | null = null;
+  if (/EdgiOS|EdgA|Edg\//.test(ua)) browser = 'Edge';
+  else if (/OPR\/|OPiOS/.test(ua)) browser = 'Opera';
+  else if (/SamsungBrowser/.test(ua)) browser = 'Samsung Internet';
+  else if (/FxiOS|Firefox\//.test(ua)) browser = 'Firefox';
+  else if (/GSA\//.test(ua)) browser = 'Google app';
+  else if (/CriOS|Chrome\//.test(ua)) browser = 'Chrome';
+  else if (/Safari\//.test(ua) && /Version\//.test(ua)) browser = 'Safari';
+  else if (/AppleWebKit/.test(ua) && /iPhone|iPad/.test(ua)) browser = 'In-app browser';
+
+  return [device, os, browser].filter(Boolean).join(' · ');
 }
 
 // Get Pacific date string (YYYY-MM-DD) from a UTC timestamp
@@ -2137,12 +2195,24 @@ export async function getAnalyticsData(
     .sort((a, b) => a.label.localeCompare(b.label) || a.portfolio_id.localeCompare(b.portfolio_id));
 
   // Per-viewer device breakdown. Null viewer_id is pooled into ANONYMOUS_VIEWER.
-  const viewerDeviceMap = new Map<string, { desktop: number; mobile: number }>();
+  // Events arrive newest first, so the first one seen per viewer sets the
+  // "last device" column (latest view or login — sessions auto-renew, so the
+  // last login alone can be weeks stale).
+  const viewerDeviceMap = new Map<
+    string,
+    { desktop: number; mobile: number; lastDevice: string | null; lastSeenAt: string | null }
+  >();
   for (const event of viewsAndLoginsAll) {
     const viewer = event.viewer_id || ANONYMOUS_VIEWER;
     const device = getDeviceType(event.user_agent);
     if (!viewerDeviceMap.has(viewer)) {
-      viewerDeviceMap.set(viewer, { desktop: 0, mobile: 0 });
+      const isAnon = !event.viewer_id;
+      viewerDeviceMap.set(viewer, {
+        desktop: 0,
+        mobile: 0,
+        lastDevice: isAnon ? null : describeUserAgent(event.user_agent),
+        lastSeenAt: isAnon ? null : event.created_at,
+      });
     }
     const counts = viewerDeviceMap.get(viewer)!;
     if (device === 'Desktop') {

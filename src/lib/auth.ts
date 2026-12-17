@@ -1,5 +1,10 @@
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
+// The site owner's portfolio. Its session alone opens /analytics (plus the
+// menu link) — mirrored as ANALYTICS_OWNER_ID in api/portfolios.ts. Grants
+// nothing else; the admin password stays the only cross-portfolio override.
+export const ANALYTICS_OWNER_ID = 'av';
+
 interface LoginResponse {
   token: string;
   portfolioId: string;

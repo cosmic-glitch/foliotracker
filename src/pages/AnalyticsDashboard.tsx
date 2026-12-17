@@ -17,13 +17,15 @@ import {
   MousePointerClick,
 } from 'lucide-react';
 import { Footer } from '../components/Footer';
+import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
+import { ANALYTICS_OWNER_ID } from '../lib/auth';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 const ADMIN_PASSWORD_STORAGE_KEY = 'foliotracker_analytics_admin_password';
 const INCLUDE_SELF_STORAGE_KEY = 'foliotracker_analytics_include_self';
 // viewer_id of the site owner — excluded from analytics by default so AV's own
 // testing views don't skew the numbers.
-const SELF_VIEWER_ID = 'av';
+const SELF_VIEWER_ID = ANALYTICS_OWNER_ID;
 
 function readIncludeSelf(): boolean {
   if (typeof window === 'undefined') return false;
@@ -148,14 +150,18 @@ function formatRelativeTime(iso: string): string {
   return `${Math.floor(mo)}mo ago`;
 }
 
+// Either the admin password, or the owner's session token (no password asked).
+type AnalyticsCredential = { password: string } | { token: string };
+
 async function fetchAnalytics(
-  password: string,
+  credential: AnalyticsCredential,
   days: number,
   includeSelf: boolean
 ): Promise<AnalyticsData> {
   const url = new URL(`${API_BASE_URL}/api/portfolios`, window.location.origin);
   url.searchParams.set('action', 'analytics');
-  url.searchParams.set('password', password);
+  if ('password' in credential) url.searchParams.set('password', credential.password);
+  else url.searchParams.set('token', credential.token);
   url.searchParams.set('days', days.toString());
   if (!includeSelf) {
     url.searchParams.set('excludeViewers', SELF_VIEWER_ID);
@@ -1006,6 +1012,15 @@ export function AnalyticsDashboard() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [days] = useState(30);
   const [includeSelf, setIncludeSelf] = useState(() => readIncludeSelf());
+  // Logged in as the owner: use that session instead of the admin password.
+  // A rejected token (revoked session) falls back to the password screen.
+  const { loggedInAs, getToken } = useLoggedInPortfolio();
+  const [tokenRejected, setTokenRejected] = useState(false);
+  const ownerToken =
+    !tokenRejected && loggedInAs?.toLowerCase() === ANALYTICS_OWNER_ID ? getToken() : null;
+  const credential: AnalyticsCredential | null =
+    isAuthenticated && storedPassword ? { password: storedPassword } : ownerToken ? { token: ownerToken } : null;
+  const viaSession = !!credential && 'token' in credential;
 
   const toggleIncludeSelf = () => {
     setIncludeSelf((prev) => {
@@ -1018,9 +1033,9 @@ export function AnalyticsDashboard() {
   };
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
-    queryKey: ['analytics', storedPassword, days, includeSelf],
-    queryFn: () => fetchAnalytics(storedPassword, days, includeSelf),
-    enabled: isAuthenticated && !!storedPassword,
+    queryKey: ['analytics', credential, days, includeSelf],
+    queryFn: () => fetchAnalytics(credential!, days, includeSelf),
+    enabled: !!credential,
     // No background polling — refetch only when the tab becomes visible again
     refetchOnWindowFocus: 'always',
     retry: false,
@@ -1030,19 +1045,23 @@ export function AnalyticsDashboard() {
   // drop it and surface the login screen with the error.
   useEffect(() => {
     if (error instanceof Error && error.message === 'Invalid admin password') {
+      if (viaSession) {
+        setTokenRejected(true);
+        return;
+      }
       try { window.localStorage.removeItem(ADMIN_PASSWORD_STORAGE_KEY); } catch { /* ignore */ }
       setStoredPassword('');
       setIsAuthenticated(false);
       setAuthError('Saved password no longer works. Please log in again.');
     }
-  }, [error]);
+  }, [error, viaSession]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
 
     try {
-      await fetchAnalytics(password, days, includeSelf);
+      await fetchAnalytics({ password }, days, includeSelf);
       try { window.localStorage.setItem(ADMIN_PASSWORD_STORAGE_KEY, password); } catch { /* ignore */ }
       setStoredPassword(password);
       setIsAuthenticated(true);
@@ -1059,7 +1078,7 @@ export function AnalyticsDashboard() {
   };
 
   // Login screen
-  if (!isAuthenticated) {
+  if (!credential) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center p-4">
         <div className="bg-card border border-border rounded-2xl p-6 w-full max-w-md">
@@ -1169,12 +1188,16 @@ export function AnalyticsDashboard() {
                 </span>
                 <span>Include AV</span>
               </button>
-              <button
-                onClick={handleLogout}
-                className="text-sm text-text-secondary hover:text-negative transition-colors"
-              >
-                Logout
-              </button>
+              {/* Signed in through the owner's session: log out from the
+                  site menu instead. */}
+              {!viaSession && (
+                <button
+                  onClick={handleLogout}
+                  className="text-sm text-text-secondary hover:text-negative transition-colors"
+                >
+                  Logout
+                </button>
+              )}
             </div>
           </div>
         </div>

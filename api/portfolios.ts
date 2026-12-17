@@ -730,6 +730,9 @@ export default async function handler(
   }
 
   const ADMIN_HASH = '$2b$10$PHYCpLb5/4zFCetogpu3G.U3oNv6M6z7hHoL/wzaWVxSk.kq8Uucm';
+  // The owner's own session opens analytics too (mirrored in src/lib/auth.ts).
+  // Analytics only — it gets no other admin power.
+  const ANALYTICS_OWNER_ID = 'av';
 
   try {
     // Handle analytics action (admin-only)
@@ -742,11 +745,11 @@ export default async function handler(
         return;
       }
 
-      // Try token auth first (any portfolio ID works — just checking isAdmin)
+      // Token auth first: an admin session, or the owner's own session.
       let isAdmin = false;
       if (token) {
         const session = await verifySessionToken(token);
-        isAdmin = session?.isAdmin ?? false;
+        isAdmin = !!session && (session.isAdmin || session.portfolioId === ANALYTICS_OWNER_ID);
       }
       if (!isAdmin && password) {
         isAdmin = await bcrypt.compare(password, ADMIN_HASH);

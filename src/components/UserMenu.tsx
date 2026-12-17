@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User, ChevronDown, Pencil, Settings, LogOut, Link2, CalendarRange, Scale, History, SlidersHorizontal } from 'lucide-react';
+import { User, ChevronDown, Pencil, Settings, LogOut, Link2, CalendarRange, Scale, History, SlidersHorizontal, BarChart3 } from 'lucide-react';
 import { CustomizeSheet } from './CustomizeSheet';
 import { useTimeframe } from '../context/TimeframeContext';
+import { ANALYTICS_OWNER_ID } from '../lib/auth';
 
 interface UserMenuProps {
   loggedInAs: string;
@@ -105,6 +106,15 @@ export function UserMenu({ loggedInAs, onEdit, onPermissions, onShare, onLogout,
             <History className="w-4 h-4 text-text-secondary" />
             Portfolio History
           </button>
+          {loggedInAs.toLowerCase() === ANALYTICS_OWNER_ID && (
+            <button
+              onClick={() => { setOpen(false); navigate('/analytics'); }}
+              className="w-full px-4 py-2.5 flex items-center gap-3 text-sm text-text-primary hover:bg-card-hover transition-colors"
+            >
+              <BarChart3 className="w-4 h-4 text-text-secondary" />
+              Analytics
+            </button>
+          )}
           <div className="mx-3 my-1 border-t border-border" />
           {/* Global 1D/30D view — drives the landing list, the portfolio
               page's TotalValue headline, and the chart together. */}

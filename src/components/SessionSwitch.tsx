@@ -1,3 +1,4 @@
+import { TextToggle } from './TextToggle';
 import type { MarketStatus } from '../types/portfolio';
 
 // Outside the regular session the landing page defaults to extended-hours
@@ -17,28 +18,10 @@ export function SessionSwitch({
   onChange: (atClose: boolean) => void;
 }) {
   if (marketStatus === 'open') return null;
-  const options: { label: string; close: boolean }[] = [
-    { label: 'At Close', close: true },
-    { label: marketStatus === 'pre-market' ? 'Pre-Market' : 'After Hours', close: false },
+  // Extended first: it's the default the page opens on.
+  const options = [
+    { label: marketStatus === 'pre-market' ? 'Pre-Market' : 'After Hours', value: false },
+    { label: 'At Close', value: true },
   ];
-  return (
-    <div role="group" aria-label="Price basis" className="mb-1.5 flex rounded-full border border-border bg-card p-0.5">
-      {options.map((o) => {
-        const active = atClose === o.close;
-        return (
-          <button
-            key={o.label}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(o.close)}
-            className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap transition-colors ${
-              active ? 'bg-card-hover text-text-primary' : 'text-text-secondary hover:text-text-primary'
-            }`}
-          >
-            {o.label}
-          </button>
-        );
-      })}
-    </div>
-  );
+  return <TextToggle label="Price basis" options={options} value={atClose} onChange={onChange} />;
 }

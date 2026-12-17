@@ -6,6 +6,7 @@ import { PermissionsModal } from '../components/PermissionsModal';
 import { MarketStatusBadge } from '../components/MarketStatusBadge';
 import { MoversStrip } from '../components/MoversStrip';
 import { SessionSwitch } from '../components/SessionSwitch';
+import { TextToggle } from '../components/TextToggle';
 import { UpcomingEvents } from '../components/UpcomingEvents';
 import { MarketPulse } from '../components/MarketPulse';
 import { UserMenu } from '../components/UserMenu';
@@ -610,18 +611,18 @@ export function LandingPage() {
                       hidden (quiet day) — it normally sits on the movers tab
                       row, the topmost card it affects. */}
                   {!moversVisible && sessionSwitch}
-                  {/* From ATH toggle: an underlined text link, styled like
-                      AllocationView's Exclude Static Holdings (the cards
-                      around it are already full of pills). Its text names
-                      what a click switches to. */}
-                  <button
-                    type="button"
-                    aria-pressed={fromAth}
-                    onClick={() => setFromAth(!fromAth)}
-                    className="pb-1.5 pr-1 text-xs md:text-[13px] font-medium text-accent underline underline-offset-2 hover:text-accent/80 transition-colors whitespace-nowrap"
-                  >
-                    {fromAth ? `Back to ${globalTimeframe === '30d' ? '30D' : 'today'}` : 'From ATH'}
-                  </button>
+                  {/* From ATH toggle: the same text-tab switch as the At
+                      Close one; its left word names the global timeframe it
+                      returns to. */}
+                  <TextToggle
+                    label="Users change basis"
+                    options={[
+                      { label: globalTimeframe === '30d' ? '30D' : 'Today', value: false },
+                      { label: 'From ATH', value: true },
+                    ]}
+                    value={fromAth}
+                    onChange={setFromAth}
+                  />
                 </div>
               </div>
 

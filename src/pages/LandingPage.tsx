@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { TrendingUp, Plus, Users, Lock, LogIn, ChevronRight, UserPlus, Briefcase, Shield } from 'lucide-react';
 import { SignInModal } from '../components/SignInModal';
 import { PermissionsModal } from '../components/PermissionsModal';
+import { ShareModal } from '../components/ShareModal';
 import { MarketStatusBadge } from '../components/MarketStatusBadge';
 import { MoversStrip } from '../components/MoversStrip';
 import { SessionSwitch } from '../components/SessionSwitch';
@@ -349,6 +350,7 @@ export function LandingPage() {
   const showExtendedHours = marketStatus !== 'open' && !atClose;
   const [showSignIn, setShowSignIn] = useState(false);
   const [showPermissions, setShowPermissions] = useState(false);
+  const [showShare, setShowShare] = useState(false);
   // Which timeframe drives the change column (1D vs 30D). Toggled from
   // UserMenu's "30-Day View" row; persisted by TimeframeContext.
   const { timeframe: globalTimeframe } = useTimeframe();
@@ -527,6 +529,7 @@ export function LandingPage() {
                   loggedInAs={loggedInAs}
                   onEdit={() => navigate(`/${loggedInAs}/edit`, { state: { token: getToken() } })}
                   onPermissions={() => setShowPermissions(true)}
+                  onShare={() => setShowShare(true)}
                   onLogout={logout}
                   showEditAndPermissions
                 />
@@ -746,6 +749,18 @@ export function LandingPage() {
           portfolioId={loggedInAs}
           token={getToken() || ''}
           onClose={() => setShowPermissions(false)}
+        />
+      )}
+
+      {/* Share Modal — same dialog as the portfolio page's menu. Visibility
+          comes from the landing list, so it's undefined for a portfolio hidden
+          from landing (the modal treats that as still loading). */}
+      {showShare && loggedInAs && (
+        <ShareModal
+          portfolioId={loggedInAs}
+          ownerToken={getToken() || ''}
+          visibility={data?.portfolios.find((p) => p.id.toLowerCase() === loggedInAs.toLowerCase())?.visibility}
+          onClose={() => setShowShare(false)}
         />
       )}
 

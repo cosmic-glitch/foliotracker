@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import type { MarketMover } from '../components/MoversStrip';
-import { isLiveMarketSession } from '../lib/market-hours';
+import { getPollIntervalMs } from '../lib/market-hours';
 
 // One row of the GET /api/portfolios response. Moved here from LandingPage so
 // the compare page shares the fetcher, the ['portfolios', …] cache entry, and
@@ -117,7 +117,7 @@ export function usePortfolioList(loggedInAs: string | null, { passive = false }:
     queryFn: () => fetchPortfolios(loggedInAs),
     staleTime: passive ? 10 * 60 * 1000 : 60 * 1000,
     gcTime: 10 * 60 * 1000, // Keep in cache for 10 minutes
-    refetchInterval: passive ? false : () => isLiveMarketSession() ? 60 * 1000 : 30 * 60 * 1000,
+    refetchInterval: passive ? false : () => getPollIntervalMs(),
     refetchOnWindowFocus: passive ? false : 'always',
     refetchOnReconnect: passive ? false : 'always',
   });

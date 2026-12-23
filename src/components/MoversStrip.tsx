@@ -81,10 +81,10 @@ interface MoversStripProps {
   isLoading?: boolean;
   // Set when the rows are ranked by the extended-session-only move (Extended
   // Hours on AND the API confirms extended prints exist). Renders a small
-  // "pre-market" / "after-hours" pill beside the tab so the reader knows the
-  // percentages are moves since the close, not the day's. Undefined ⇒ the
-  // rows are the intraday movers and no qualifier is shown.
-  session?: 'pre-market' | 'after-hours';
+  // "overnight" / "pre-market" / "after-hours" pill beside the tab so the
+  // reader knows the percentages are moves since the close, not the day's.
+  // Undefined ⇒ the rows are the intraday movers and no qualifier is shown.
+  session?: 'overnight' | 'pre-market' | 'after-hours';
   // Right-aligned control on the tab row (the landing page's At Close / After
   // Hours SessionSwitch, which renders nothing during the session). When it
   // renders, it replaces the session pill — its selected option already says
@@ -276,7 +276,13 @@ export function MoversStrip({ movers, isLoading, session, headerAction }: Movers
     <div className="flex items-center gap-2">
       {tabLabel}
       {session && (
-        <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium leading-tight text-amber-500 whitespace-nowrap">
+        <span
+          className={`rounded-full px-2 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap ${
+            session === 'overnight'
+              ? 'border border-indigo-500/30 bg-indigo-500/10 text-indigo-500'
+              : 'border border-amber-500/30 bg-amber-500/10 text-amber-500'
+          }`}
+        >
           {session}
         </span>
       )}
@@ -314,7 +320,13 @@ export function MoversStrip({ movers, isLoading, session, headerAction }: Movers
       className="mb-3 md:mb-6"
       aria-label={
         session
-          ? `${session === 'pre-market' ? 'Pre-market' : 'After-hours'} movers among tracked holdings`
+          ? `${
+              session === 'overnight'
+                ? 'Overnight'
+                : session === 'pre-market'
+                ? 'Pre-market'
+                : 'After-hours'
+            } movers among tracked holdings`
           : "Today's movers among tracked holdings"
       }
     >

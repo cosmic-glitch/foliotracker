@@ -90,7 +90,7 @@ export interface BenchmarkData {
   dayChangePercent: number;
 }
 
-export type MarketStatus = 'open' | 'pre-market' | 'after-hours' | 'closed';
+export type MarketStatus = 'open' | 'pre-market' | 'after-hours' | 'overnight' | 'closed';
 
 export interface PortfolioData {
   portfolioId: string;

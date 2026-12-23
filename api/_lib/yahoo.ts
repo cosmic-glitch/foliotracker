@@ -381,9 +381,13 @@ export interface TickerChart {
   points: { date: string; close: number }[];
   // Intraday only; null for the daily+ ranges. `start`/`end` bound the
   // regular session; `preStart`/`postEnd` the extended one (Yahoo reports
-  // them equal to the regular bounds for instruments with no extended tape).
+  // them equal to the regular bounds for instruments with no extended tape);
+  // `overnightStart` is added by api/ticker.ts when sampled overnight bars are
+  // prepended. `regularMarketPrice` carries the latest regular-session print
+  // so api/ticker.ts can anchor overnight moves to the prior 4 p.m. close.
   previousClose: number | null;
-  session: { preStart: string; start: string; end: string; postEnd: string } | null;
+  regularMarketPrice?: number | null;
+  session: { overnightStart?: string; preStart: string; start: string; end: string; postEnd: string } | null;
 }
 
 export async function getTickerChart(
@@ -438,6 +442,10 @@ export async function getTickerChart(
       };
     }
     const previousClose = intraday && typeof meta.chartPreviousClose === 'number' ? meta.chartPreviousClose : null;
+    const regularMarketPrice =
+      intraday && typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0
+        ? meta.regularMarketPrice
+        : null;
     return {
       symbol: meta.symbol ?? symbol,
       range,
@@ -445,6 +453,7 @@ export async function getTickerChart(
       currency: meta.currency ?? null,
       points,
       previousClose,
+      regularMarketPrice,
       session,
     };
   });

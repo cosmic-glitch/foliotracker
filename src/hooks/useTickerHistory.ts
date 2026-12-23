@@ -27,10 +27,11 @@ export interface TickerChart {
   points: TickerChartPoint[];
   // Intraday only (null otherwise): the session bounds (`start`/`end` regular,
   // `preStart`/`postEnd` extended — equal to the regular ones when the
-  // instrument has no extended tape) and the prior close the day change is
+  // instrument has no extended tape; `overnightStart` present when sampled
+  // 23/5 overnight bars are stitched in) and the prior close the day change is
   // measured from. Points always include pre/post bars.
   previousClose: number | null;
-  session: { preStart: string; start: string; end: string; postEnd: string } | null;
+  session: { overnightStart?: string; preStart: string; start: string; end: string; postEnd: string } | null;
 }
 
 export async function fetchTickerChart(symbol: string, range: TickerRange): Promise<TickerChart> {

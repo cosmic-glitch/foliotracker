@@ -3,37 +3,56 @@
 // Refreshes every portfolio's snapshot + cleans expired sessions, talking
 // directly to Supabase. Lets the Vercel deployment stay on Hobby.
 //
-// Self-gates so that a plain `* * * * *` crontab produces the same cadence as
-// the old external cron: every minute during live US sessions, every 30
-// minutes otherwise.
+// Self-gates so that a plain `* * * * *` crontab produces the right cadence:
+// every minute during pre-market / regular / after-hours; every minute
+// overnight_bars sampling + every 5 minutes full snapshot refresh during the
+// 23/5 overnight session (9 p.m.–4 a.m. ET); every 30 minutes when closed.
 //
 // Usage:
 //   source .env.local && npx tsx scripts/refresh-snapshots.ts
 //   source .env.local && npx tsx scripts/refresh-snapshots.ts --force   # bypass gating
 //   ... refresh-snapshots.ts --force --ath   # also rebuild today's From ATH cache
 
-import { refreshAllSnapshots, recordDailyValues } from '../api/_lib/snapshot.js';
+import { refreshAllSnapshots, recordDailyValues, sampleOvernightBars } from '../api/_lib/snapshot.js';
 import { deleteExpiredSessions } from '../api/_lib/db.js';
-import { isLiveMarketSession } from '../api/_lib/cache.js';
+import { isLiveMarketSession, isOvernight } from '../api/_lib/cache.js';
 import { ensureAthCache } from '../api/_lib/ath-cache.js';
 
-function shouldRunNow(now: Date): boolean {
-  if (isLiveMarketSession(now)) return true;
+// Full snapshot + Redis writes every 5 minutes overnight keeps Upstash command
+// usage low while `sampleOvernightBars` still collects 1-minute chart points.
+const OVERNIGHT_SNAPSHOT_INTERVAL_MIN = 5;
+
+function getTickMode(now: Date): 'full' | 'overnight-sample' | 'skip' {
   const minute = now.getUTCMinutes();
-  return minute === 0 || minute === 30;
+  if (isOvernight(now)) {
+    return minute % OVERNIGHT_SNAPSHOT_INTERVAL_MIN === 0 ? 'full' : 'overnight-sample';
+  }
+  if (isLiveMarketSession(now)) return 'full';
+  return minute === 0 || minute === 30 ? 'full' : 'skip';
 }
 
 async function main(): Promise<void> {
   const force = process.argv.includes('--force');
   const now = new Date();
+  const mode = force ? 'full' : getTickMode(now);
 
-  if (!force && !shouldRunNow(now)) {
+  if (mode === 'skip') {
     console.log(`[${now.toISOString()}] off-hours tick, skipping (minute=${now.getUTCMinutes()})`);
     return;
   }
 
   const started = Date.now();
-  console.log(`[${now.toISOString()}] refresh starting (live=${isLiveMarketSession(now)})`);
+
+  if (mode === 'overnight-sample') {
+    let sampled = 0;
+    await withOneRetry(async () => {
+      sampled = await sampleOvernightBars(now);
+    });
+    console.log(`[${new Date().toISOString()}] overnight sample done (${sampled} tickers in ${Date.now() - started}ms)`);
+    return;
+  }
+
+  console.log(`[${now.toISOString()}] refresh starting (live=${isLiveMarketSession(now)}, overnight=${isOvernight(now)})`);
 
   await withOneRetry(async () => {
     await refreshAllSnapshots();

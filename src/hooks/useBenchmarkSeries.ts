@@ -1,5 +1,5 @@
 import { useQueries } from '@tanstack/react-query';
-import { isLiveMarketSession } from '../lib/market-hours';
+import { getPollIntervalMs, isLiveMarketSession } from '../lib/market-hours';
 import { fetchTickerChart } from './useTickerHistory';
 import type { ChartView } from './usePortfolioData';
 import type { BenchmarkSlots } from '../lib/benchmarks';
@@ -44,7 +44,7 @@ export function useBenchmarkSeries(slots: BenchmarkSlots, chartView: ChartView, 
       staleTime: (range === '1d' ? 1 : 5) * 60 * 1000,
       gcTime: 30 * 60 * 1000,
       refetchOnWindowFocus: false,
-      refetchInterval: () => (isLiveMarketSession() ? (range === '1d' ? 1 : 5) * 60 * 1000 : false as const),
+      refetchInterval: () => (isLiveMarketSession() ? (range === '1d' ? getPollIntervalMs() : 5 * 60 * 1000) : false as const),
     })),
     combine: (results) => {
       const now = Date.now();

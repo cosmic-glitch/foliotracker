@@ -28,7 +28,7 @@ import { getSymbolInfo, getQuote } from './_lib/yahoo.js';
 import { refreshPortfolioSnapshot } from './_lib/snapshot.js';
 import { dayTotals } from './_lib/day-flows.js';
 import { computeThirtyDayMetrics } from './_lib/thirty-day.js';
-import { isMarketOpen, getCurrentTradingSessionRange } from './_lib/cache.js';
+import { isMarketOpen, isOvernight, getCurrentTradingSessionRange } from './_lib/cache.js';
 import { fromAth, EMPTY_FROM_ATH } from './_lib/ath.js';
 import {
   getAllSnapshotsFromRedis,
@@ -668,11 +668,16 @@ function computeMarketMovers(
   // flat names; serve the regular list in both cases.
   const hasExtendedActivity =
     !isMarketOpen() && candidates.some((c) => c.changeExtended !== 0);
+  // During overnight, `regularMarketPrice === previousClose` for equities/ETFs,
+  // so `regular` is all 0.00%. Return an empty list instead of backfilling
+  // arbitrary 0.00% tickers before overnight prints arrive (or during a v7 blip).
   const extended = hasExtendedActivity
     ? rankBy(
         (c) => c.changeExtended,
         (c) => c.priceExtended
       )
+    : isOvernight()
+    ? []
     : regular;
   return {
     regular,

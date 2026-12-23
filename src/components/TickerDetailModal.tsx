@@ -90,10 +90,13 @@ const DAY_MS = 86_400_000;
 const PREVIOUS_CLOSE_STROKE = '#94a3b8';
 
 // Intraday session bounds as ms timestamps: `start`/`end` bound the regular
-// session, `preStart`/`postEnd` the extended one. Always drawn in full — the
-// detail panel shows the extended tape regardless of the app's Extended Hours
-// setting, which only governs whether portfolio values include extended prints.
+// session, `preStart`/`postEnd` the extended one, and optional `overnightStart`
+// marks the 9 p.m. ET start when sampled 23/5 overnight bars are stitched in.
+// Always drawn in full — the detail panel shows the extended tape regardless
+// of the app's Extended Hours setting, which only governs whether portfolio
+// values include extended prints.
 interface IntradaySession {
+  overnightStart?: number;
   preStart: number;
   start: number;
   end: number;
@@ -101,6 +104,7 @@ interface IntradaySession {
 }
 // Same tints as PerformanceChart's 1D bands so the two charts read alike.
 const SESSION_BANDS: { key: keyof IntradaySession; to: keyof IntradaySession; fill: string; opacity: number }[] = [
+  { key: 'overnightStart', to: 'preStart', fill: '#6366f1', opacity: 0.14 },
   { key: 'preStart', to: 'start', fill: '#14b8a6', opacity: 0.14 },
   { key: 'start', to: 'end', fill: '#3b82f6', opacity: 0.07 },
   { key: 'end', to: 'postEnd', fill: '#e11d48', opacity: 0.14 },
@@ -109,6 +113,7 @@ const SESSION_BANDS: { key: keyof IntradaySession; to: keyof IntradaySession; fi
 // Intraday labels are shown in Eastern time regardless of the viewer's zone:
 // the session bounds (9:30–4) only read correctly in ET, and the rest of the
 // app already speaks ET for market hours.
+const ET_DATE = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'America/New_York' });
 const ET_HOUR = new Intl.DateTimeFormat('en-US', { hour: 'numeric', timeZone: 'America/New_York' });
 const ET_TIME = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
 
@@ -174,20 +179,22 @@ interface XAxisSpec {
   format: (ts: number) => string;
 }
 
-// Intraday: the x-domain is the whole extended session (4 a.m.–8 p.m. ET,
-// not just the bars so far), so a mid-session chart fills in left-to-right as
-// the day goes on instead of stretching the partial day across the full
-// width. Ticks sit every two hours from the domain's first whole hour; ET
-// hour boundaries coincide with UTC ones, so plain ms rounding finds them.
+// Intraday: the x-domain spans the full extended session (4 a.m.–8 p.m. ET, or
+// 9 p.m. prior evening–8 p.m. ET when overnight bars are present), so a
+// mid-session chart fills in left-to-right as the day goes on instead of
+// stretching the partial day across the full width. Ticks step every 4h on a
+// 23-hour axis, 2h on a 16-hour axis, or 1h on regular-only; ET hour
+// boundaries coincide with UTC ones, so plain ms rounding finds them.
 // The session bounds are widened to cover the data in case Yahoo's
 // `currentTradingPeriod` is for a different day than the bars it returned.
 function buildIntradayXAxis(points: ChartPoint[], session: IntradaySession | null): XAxisSpec {
   const first = points[0].timestamp;
   const last = points[points.length - 1].timestamp;
-  const lo = Math.min(first, session?.preStart ?? first);
+  const lo = Math.min(first, session?.overnightStart ?? session?.preStart ?? first);
   const hi = Math.max(last, session?.postEnd ?? last);
   const edge = (hi - lo) * 0.04;
-  const stepMs = hi - lo > 8 * HOUR_MS ? 2 * HOUR_MS : HOUR_MS;
+  const spanMs = hi - lo;
+  const stepMs = spanMs > 18 * HOUR_MS ? 4 * HOUR_MS : spanMs > 8 * HOUR_MS ? 2 * HOUR_MS : HOUR_MS;
   const ticks: number[] = [];
   for (let t = Math.ceil(lo / HOUR_MS) * HOUR_MS; t <= hi; t += stepMs) {
     if (t >= lo + edge && t <= hi - edge) ticks.push(t);
@@ -254,11 +261,15 @@ function ChartTooltip({
 }) {
   if (!active || !payload?.length) return null;
   const point = payload[0].payload;
-  let when = formatChartDate(point.date);
+  let when: string;
   if (intraday) {
-    when = `${when}, ${ET_TIME.format(new Date(point.timestamp))} ET`;
-    if (session && point.timestamp < session.start) when += ' · Pre-market';
+    const d = new Date(point.timestamp);
+    when = `${ET_DATE.format(d)}, ${ET_TIME.format(d)} ET`;
+    if (session?.overnightStart != null && point.timestamp < session.preStart) when += ' · Overnight';
+    else if (session && point.timestamp < session.start) when += ' · Pre-market';
     else if (session && point.timestamp >= session.end) when += ' · After hours';
+  } else {
+    when = formatChartDate(point.date);
   }
   return (
     <div className="bg-card border border-border rounded-lg px-3 py-2 shadow-xl">
@@ -373,7 +384,13 @@ export function TickerDetailModal({ subject: holding, onClose }: TickerDetailMod
   const session = useMemo<IntradaySession | null>(() => {
     const s = intraday ? history.data?.session : null;
     if (!s) return null;
-    return { preStart: Date.parse(s.preStart), start: Date.parse(s.start), end: Date.parse(s.end), postEnd: Date.parse(s.postEnd) };
+    return {
+      overnightStart: s.overnightStart ? Date.parse(s.overnightStart) : undefined,
+      preStart: Date.parse(s.preStart),
+      start: Date.parse(s.start),
+      end: Date.parse(s.end),
+      postEnd: Date.parse(s.postEnd),
+    };
   }, [intraday, history.data?.session]);
 
   const chartData = useMemo<ChartPoint[]>(() => {
@@ -425,10 +442,12 @@ export function TickerDetailModal({ subject: holding, onClose }: TickerDetailMod
     selectorInset.current = buildYAxis([holding.currentPrice * 0.9, holding.currentPrice * 1.1]).width;
   }
 
-  // The Pre/Regular/AH key only earns its space when the tape actually has an
-  // extended session to distinguish.
+  // The Overnight/Pre/Regular/AH key only earns its space when the tape
+  // actually has an extended session to distinguish.
+  const hasOvernight = session?.overnightStart != null && session.preStart > session.overnightStart;
+  const sessionFloor = session ? (session.overnightStart ?? session.preStart) : 0;
   const showSessionLegend =
-    session != null && session.postEnd > session.preStart && session.end - session.start < session.postEnd - session.preStart;
+    session != null && session.postEnd > sessionFloor && session.end - session.start < session.postEnd - sessionFloor;
 
   // Header prices ignore the app's Extended Hours toggle, like the chart
   // below (which always draws the whole tape): the big figure is the latest
@@ -449,6 +468,12 @@ export function TickerDetailModal({ subject: holding, onClose }: TickerDetailMod
     const split = close != null && close > 0 && Math.abs(latest - close) > 1e-6 && status !== 'open';
     if (!split) {
       return { price: latest, rows: [{ label: null, change: latest - prev, percent: pct(latest, prev) }] };
+    }
+    if (status === 'overnight') {
+      return {
+        price: latest,
+        rows: [{ label: 'Overnight', percent: pct(latest, prev) }],
+      };
     }
     if (status === 'pre-market') {
       return {
@@ -572,11 +597,13 @@ export function TickerDetailModal({ subject: holding, onClose }: TickerDetailMod
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={chartData} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
                     {session &&
-                      SESSION_BANDS.map((b) =>
-                        session[b.to] > session[b.key] ? (
-                          <ReferenceArea key={b.key} x1={session[b.key]} x2={session[b.to]} fill={b.fill} fillOpacity={b.opacity} ifOverflow="visible" />
-                        ) : null
-                      )}
+                      SESSION_BANDS.map((b) => {
+                        const from = session[b.key];
+                        const to = session[b.to];
+                        return from != null && to != null && to > from ? (
+                          <ReferenceArea key={b.key} x1={from} x2={to} fill={b.fill} fillOpacity={b.opacity} ifOverflow="visible" />
+                        ) : null;
+                      })}
                     <CartesianGrid stroke={GRID_STROKE} strokeDasharray="3 3" />
                     <XAxis
                       dataKey="timestamp"
@@ -612,6 +639,12 @@ export function TickerDetailModal({ subject: holding, onClose }: TickerDetailMod
             </div>
             {showSessionLegend && (
               <div className="flex items-center gap-2.5 pt-1 text-[10px] text-text-secondary" style={{ paddingLeft: selectorInset.current ?? 0 }}>
+                {hasOvernight && (
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-indigo-500/90" />
+                    Overnight
+                  </span>
+                )}
                 <span className="inline-flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-teal-400/90" />
                   Pre

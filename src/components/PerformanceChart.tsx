@@ -14,6 +14,7 @@ import type { HistoricalDataPoint } from '../types/portfolio';
 import type { ChartView } from '../hooks/usePortfolioData';
 import type { BenchmarkPoint, BenchmarkSeries } from '../hooks/useBenchmarkSeries';
 import { BENCHMARK_COLORS } from '../lib/benchmarks';
+import { getIntradaySessionBounds, getSessionDateKeyForTimestamp } from '../lib/market-hours';
 import { formatChange, formatChartDate, formatChartTime, formatCurrency } from '../utils/formatters';
 import { computeLiveCumReturn } from '../utils/thirtyDay';
 
@@ -502,56 +503,21 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
     }
   }
 
-  const getETOffsetIso = (date: Date): string => {
-    const offsetPart = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/New_York',
-      timeZoneName: 'shortOffset',
-    })
-      .formatToParts(date)
-      .find((part) => part.type === 'timeZoneName')?.value ?? 'GMT-5';
-
-    const match = offsetPart.match(/GMT([+-])(\d{1,2})(?::?(\d{2}))?/);
-    if (!match) return '-05:00';
-
-    const sign = match[1];
-    const hours = match[2].padStart(2, '0');
-    const minutes = (match[3] ?? '00').padStart(2, '0');
-    return `${sign}${hours}:${minutes}`;
-  };
-
-  const getIntradaySessionBoundaries = (
-    dataDate: Date
-  ): { preStart: number; regularStart: number; regularEnd: number; postEnd: number } => {
-    const etDateParts = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/New_York',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(dataDate);
-
-    const year = etDateParts.find((part) => part.type === 'year')?.value ?? '1970';
-    const month = etDateParts.find((part) => part.type === 'month')?.value ?? '01';
-    const day = etDateParts.find((part) => part.type === 'day')?.value ?? '01';
-    const baseDate = `${year}-${month}-${day}`;
-    const etOffset = getETOffsetIso(new Date(`${baseDate}T12:00:00Z`));
-
-    const preStart = new Date(`${baseDate}T04:00:00${etOffset}`).getTime();
-    const regularStart = new Date(`${baseDate}T09:30:00${etOffset}`).getTime();
-    const regularEnd = new Date(`${baseDate}T16:00:00${etOffset}`).getTime();
-    const postEnd = new Date(`${baseDate}T20:00:00${etOffset}`).getTime();
-
-    return { preStart, regularStart, regularEnd, postEnd };
-  };
-
+  // Derive the ET trading date from the first bar (9:00 p.m.+ ET bars belong
+  // to the next calendar day's 23/5 session) and compute DST- + half-day-aware
+  // boundaries. When overnight bars (< 4 a.m. ET) are present, the 1D x-axis
+  // spans the full 23-hour day (9 p.m. prior evening–8 p.m. ET); otherwise it
+  // keeps the classic 16-hour (4 a.m.–8 p.m. ET) span.
   const sessionBoundaries = chartView === '1D' && chartData.length > 0
-    ? getIntradaySessionBoundaries(new Date(chartData[0].timestamp))
+    ? getIntradaySessionBounds(getSessionDateKeyForTimestamp(chartData[0].timestamp))
     : null;
+  const hasOvernight =
+    sessionBoundaries != null && chartData.some((p) => p.timestamp < sessionBoundaries.preStart);
 
-  // 1D always spans the full extended day (4 a.m.–8 p.m. ET) for everyone,
-  // with the pre/post stretches shaded; 30D spans exactly its data (explicit
-  // so the end labels can map it).
+  // 1D spans the full session with pre/post (and overnight when present)
+  // shaded; 30D spans exactly its data (explicit so the end labels can map it).
   const xDomain: [number, number] = chartView === '1D' && sessionBoundaries
-    ? [sessionBoundaries.preStart, sessionBoundaries.postEnd]
+    ? [hasOvernight ? sessionBoundaries.overnightStart : sessionBoundaries.preStart, sessionBoundaries.postEnd]
     : [chartData[0].timestamp, chartData[chartData.length - 1].timestamp];
 
   return (
@@ -566,6 +532,15 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
               >
                 {chartView === '1D' && sessionBoundaries && (
                   <>
+                    {hasOvernight && (
+                      <ReferenceArea
+                        x1={sessionBoundaries.overnightStart}
+                        x2={sessionBoundaries.preStart}
+                        fill="#6366f1"
+                        fillOpacity={0.14}
+                        ifOverflow="visible"
+                      />
+                    )}
                     <ReferenceArea
                       x1={sessionBoundaries.preStart}
                       x2={sessionBoundaries.regularStart}
@@ -711,6 +686,12 @@ export function PerformanceChart({ data, isLoading, chartView, onViewChange, cur
           </div>
           {chartView === '1D' && sessionBoundaries && (
             <div className="hidden md:flex items-center gap-2.5 pt-1 pl-1 text-[10px] text-text-secondary">
+              {hasOvernight && (
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-indigo-500/90" />
+                  Overnight
+                </span>
+              )}
               <span className="inline-flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-teal-400/90" />
                 Pre

@@ -11,7 +11,6 @@ import { TextToggle } from '../components/TextToggle';
 import { UpcomingEvents } from '../components/UpcomingEvents';
 import { MarketPulse } from '../components/MarketPulse';
 import { UserMenu } from '../components/UserMenu';
-import { getMarketStatus } from '../lib/market-hours';
 import { usePortfolioList, isFullyBlurred, isDemoPortfolio, type Portfolio } from '../hooks/usePortfolioList';
 import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
 import { useMarketPulse } from '../hooks/useMarketPulse';
@@ -411,10 +410,14 @@ export function LandingPage() {
 
   // MoversStrip renders while it has rows or is still on its first load; when
   // it's hidden (quiet day) the switch drops to the Users tab row instead.
+  // Omit the switch element during regular hours and overnight so MoversStrip
+  // falls back to its "overnight" session pill (passing an element that renders
+  // null would still suppress the pill).
   const moversVisible = movers.length > 0 || isLoading;
-  const sessionSwitch = (
+  const showSessionSwitch = marketStatus !== 'open' && marketStatus !== 'overnight';
+  const sessionSwitch = showSessionSwitch ? (
     <SessionSwitch marketStatus={marketStatus} atClose={atClose} onChange={setAtClose} />
-  );
+  ) : undefined;
 
   const portfolios = useMemo(() => {
     const raw = data?.portfolios ?? [];
@@ -545,7 +548,7 @@ export function LandingPage() {
                   <span className="text-sm font-medium text-accent whitespace-nowrap">Sign in</span>
                 </button>
               )}
-              <MarketStatusBadge status={getMarketStatus()} />
+              <MarketStatusBadge status={marketStatus} />
             </div>
           </div>
         </div>
@@ -563,15 +566,15 @@ export function LandingPage() {
           <div className="md:flex-1 min-w-0">
             {/* With Extended Hours on, the strip ranks by the extended-session-
                 only move whenever the API confirms that basis is live (else it
-                serves the regular list, so no label). Pre-market vs after-hours
-                comes from the market calendar: before the open on a trading day
-                the prints are pre-market; any other time (evening, overnight,
-                weekend) they're the last after-hours session's. */}
+                serves the regular list, so no label). Overnight, pre-market,
+                and after-hours follow the 23/5 market calendar. */}
             <MoversStrip
               movers={movers}
               session={
                 showExtendedHours && data?.movers?.extendedBasis === 'extended-only'
-                  ? marketStatus === 'pre-market'
+                  ? marketStatus === 'overnight'
+                    ? 'overnight'
+                    : marketStatus === 'pre-market'
                     ? 'pre-market'
                     : 'after-hours'
                   : undefined

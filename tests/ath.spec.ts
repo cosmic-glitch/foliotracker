@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { computeAthState, fromAth } from '../api/_lib/ath';
+import { computeAthState, fromAth, shouldBuildAthCache } from '../api/_lib/ath';
 import type { DbPortfolioDailyValue, DbHoldingsHistory } from '../api/_lib/db';
 
 // Pure logic for the landing page's From ATH — no browser or DB.
@@ -60,4 +60,16 @@ test('rows on or after the trading date are left for the day change', () => {
   const s = computeAthState(rows, edits, prices, '2026-06-04')!;
   expect(s.lastValue).toBe(110000);
   expect(fromAth(s, -11000, -10).changePercent).toBeCloseTo(-10, 10);
+});
+
+test('shouldBuildAthCache retries post-midnight rebuild until finalized', () => {
+  // 9pm ET (recording window open): builds once when cold, skips once warm.
+  expect(shouldBuildAthCache({ force: false, isRecordingWindowOpen: true, hasCachedStates: false, isFinalizedCached: false })).toBe(true);
+  expect(shouldBuildAthCache({ force: false, isRecordingWindowOpen: true, hasCachedStates: true, isFinalizedCached: false })).toBe(false);
+  // 12:00am / 12:05am ET (recording window closed): rebuilds even though 9pm cache exists, until finalized.
+  expect(shouldBuildAthCache({ force: false, isRecordingWindowOpen: false, hasCachedStates: true, isFinalizedCached: false })).toBe(true);
+  // Once finalized: skips all subsequent ticks.
+  expect(shouldBuildAthCache({ force: false, isRecordingWindowOpen: false, hasCachedStates: true, isFinalizedCached: true })).toBe(false);
+  // Force always rebuilds.
+  expect(shouldBuildAthCache({ force: true, isRecordingWindowOpen: false, hasCachedStates: true, isFinalizedCached: true })).toBe(true);
 });

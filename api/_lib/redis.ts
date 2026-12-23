@@ -341,6 +341,7 @@ export async function deleteAuthCache(kind: AuthCacheKind, ids: string[]): Promi
 // it rolls over with no invalidation; readers fold in today's move. A
 // same-day backfill shows up the next trading day.
 const ATH_PREFIX = 'ath:v1:';
+const ATH_FINALIZED_PREFIX = 'ath:v1:finalized:';
 const ATH_TTL_SECONDS = 4 * 24 * 60 * 60; // outlives a long weekend's single key
 
 export async function getAthFromRedis(tradingDate: string): Promise<Record<string, AthState> | null> {
@@ -354,4 +355,17 @@ export async function getAthFromRedis(tradingDate: string): Promise<Record<strin
 
 export async function setAthInRedis(tradingDate: string, states: Record<string, AthState>): Promise<void> {
   await redis.set(`${ATH_PREFIX}${tradingDate}`, states, { ex: ATH_TTL_SECONDS });
+}
+
+export async function isAthFinalizedInRedis(tradingDate: string): Promise<boolean> {
+  try {
+    return (await redis.get<number>(`${ATH_FINALIZED_PREFIX}${tradingDate}`)) === 1;
+  } catch (error) {
+    console.error('Redis isAthFinalized error:', error);
+    return false;
+  }
+}
+
+export async function setAthFinalizedInRedis(tradingDate: string): Promise<void> {
+  await redis.set(`${ATH_FINALIZED_PREFIX}${tradingDate}`, 1, { ex: ATH_TTL_SECONDS });
 }

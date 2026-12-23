@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PortfolioData, MarketStatus, BenchmarkData, HistoricalDataPoint, BenchmarkHistoryPoint, ClosedTodayLine } from '../types/portfolio';
-import { isLiveMarketSession } from '../lib/market-hours';
+import { getPollIntervalMs, isLiveMarketSession } from '../lib/market-hours';
 import { useExtendedHours } from '../context/ExtendedHoursContext';
 import { useTimeframe, type Timeframe } from '../context/TimeframeContext';
 import { computeThirtyDayMetrics } from '../utils/thirtyDay';
@@ -208,8 +208,8 @@ export function usePortfolioData(
     enabled: !!portfolioId,
     staleTime: 60 * 1000, // Fresh for 1 minute
     gcTime: 10 * 60 * 1000, // Keep in cache for 10 minutes
-    // Smart auto-refresh: 1 min during live sessions, 30 min when closed
-    refetchInterval: () => isLiveMarketSession() ? 60 * 1000 : 30 * 60 * 1000,
+    // Smart auto-refresh: 1 min during pre/regular/AH, 5 min overnight, 30 min when closed
+    refetchInterval: () => getPollIntervalMs(),
     refetchIntervalInBackground: true,
   });
 
@@ -248,8 +248,8 @@ export function usePortfolioData(
     gcTime: 5 * 60 * 1000, // Keep in cache for 5 minutes
     refetchOnMount: true,
     refetchOnWindowFocus: true,
-    // Auto-refresh every 1 minute during live market sessions
-    refetchInterval: () => isLiveMarketSession() ? 60 * 1000 : false,
+    // Auto-refresh during live sessions (1 min daytime/pre/AH, 5 min overnight)
+    refetchInterval: () => isLiveMarketSession() ? getPollIntervalMs() : false,
   });
 
   // Check if response is a private portfolio requiring auth
@@ -291,7 +291,10 @@ export function usePortfolioData(
     let displayDayChange = p.totalDayChange;
     let displayDayChangePercent = p.totalDayChangePercent;
     const hasLiveMarketStatus =
-      p.marketStatus === 'open' || p.marketStatus === 'pre-market' || p.marketStatus === 'after-hours';
+      p.marketStatus === 'open' ||
+      p.marketStatus === 'pre-market' ||
+      p.marketStatus === 'after-hours' ||
+      p.marketStatus === 'overnight';
 
     // Build holdings with potential regular-hours overrides
     let holdings = p.holdings.map(h => ({

@@ -1,5 +1,13 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { getTickerChart, type TickerChartRange } from './_lib/yahoo.js';
+import { getTickerOvernightBars } from './_lib/db.js';
+import {
+  createETDate,
+  getCurrentTradingSessionRange,
+  getRegularCloseTime,
+  isOvernight,
+} from './_lib/cache.js';
+import { stitchTickerOvernightChart } from './_lib/overnight.js';
 
 // Public price history for one ticker, proxied straight from Yahoo on every
 // request. No auth: ticker prices are public data, and the caller only learns
@@ -43,6 +51,38 @@ export default async function handler(
       res.status(404).json({ error: 'No price history for symbol' });
       return;
     }
+
+    // Stitch our VM-sampled overnight bars into 1D intraday charts (best-effort;
+    // unheld tickers or DB hiccups silently fall back to Yahoo's 4 a.m.–8 p.m.
+    // series). Resampled to 5-minute bucket starts to match Yahoo's `5m` bars
+    // and useBenchmarkSeries's +5m end-of-bar shift.
+    if (range === '1d') {
+      try {
+        const now = new Date();
+        const sessionRange = getCurrentTradingSessionRange(now);
+        const overnightRaw = await getTickerOvernightBars(sessionRange.tradingDate, symbol);
+        if (overnightRaw.length > 0) {
+          const stitched = stitchTickerOvernightChart(
+            chart,
+            overnightRaw,
+            {
+              overnightStart: sessionRange.overnightStart,
+              preStart: sessionRange.preStart,
+              regularStart: createETDate(sessionRange.tradingDate, 9, 30),
+              regularEnd: getRegularCloseTime(sessionRange.tradingDate),
+              postEnd: sessionRange.end,
+            },
+            isOvernight(now),
+          );
+          chart.points = stitched.points;
+          chart.previousClose = stitched.previousClose;
+          chart.session = stitched.session;
+        }
+      } catch (err) {
+        console.warn(`[ticker] overnight_bars lookup skipped for ${symbol}:`, err);
+      }
+    }
+
     // Let the browser/CDN hold a response briefly so range-flipping on the
     // same ticker doesn't hammer Yahoo; still refreshes within a session.
     // Intraday gets a shorter hold so a reopened panel tracks the live tape.

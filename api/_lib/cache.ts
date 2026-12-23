@@ -1,4 +1,5 @@
 const ET_TIMEZONE = 'America/New_York';
+const OVERNIGHT_OPEN_MINUTES = 21 * 60;
 const PRE_MARKET_OPEN_MINUTES = 4 * 60;
 const MARKET_OPEN_MINUTES = 9 * 60 + 30;
 const MARKET_CLOSE_MINUTES = 16 * 60;
@@ -42,7 +43,7 @@ const ET_PARTS_FORMATTER = new Intl.DateTimeFormat('en-US', {
   hour: '2-digit',
   minute: '2-digit',
   weekday: 'short',
-  hour12: false,
+  hourCycle: 'h23',
 });
 
 const ET_OFFSET_FORMATTER = new Intl.DateTimeFormat('en-US', {
@@ -75,7 +76,7 @@ function parseETParts(now: Date): ETParts {
   const year = map.get('year') ?? '1970';
   const month = map.get('month') ?? '01';
   const day = map.get('day') ?? '01';
-  const hour = Number(map.get('hour') ?? '0');
+  const hour = Number(map.get('hour') ?? '0') % 24;
   const minute = Number(map.get('minute') ?? '0');
   const weekday = parseWeekday(map.get('weekday') ?? '');
 
@@ -120,14 +121,25 @@ export function previousTradingDateKey(dateKey: string): string {
 function mostRecentTradingSessionDateKey(now: Date): string {
   const et = parseETParts(now);
 
-  // Outside a trading day (weekend or holiday), or before pre-market open on a
-  // trading day, the most recent session is the previous trading day. This
-  // walks back over holidays too, so a weekday holiday (e.g. Juneteenth)
-  // resolves to the prior real session rather than to itself.
-  if (!isTradingDateKey(et.dateKey) || et.minutesFromMidnight < PRE_MARKET_OPEN_MINUTES) {
+  // Under the 23/5 schedule, a trading day's overnight session starts at
+  // 9:00 p.m. ET the prior calendar evening (e.g. Sunday 9 p.m. ET opens
+  // Monday's session), except on holiday eves and Fri/Sat nights when the
+  // next calendar day is not a trading day.
+  if (et.minutesFromMidnight >= OVERNIGHT_OPEN_MINUTES) {
+    const nextDay = shiftDateKey(et.dateKey, 1);
+    if (isTradingDateKey(nextDay)) return nextDay;
+    return isTradingDateKey(et.dateKey) ? et.dateKey : previousTradingDateKey(et.dateKey);
+  }
+
+  // Outside a trading day (weekend or holiday before 9 p.m. ET), resolve to
+  // the last real trading session (walking back over holidays too).
+  if (!isTradingDateKey(et.dateKey)) {
     return previousTradingDateKey(et.dateKey);
   }
 
+  // On a trading day from 00:00 through 20:59 ET: covers post-midnight
+  // overnight (00:00–03:59), pre-market (04:00–09:29), regular, after-hours,
+  // and the 8:00–8:59 p.m. maintenance pause right after that session closed.
   return et.dateKey;
 }
 
@@ -170,11 +182,21 @@ export function getETOffset(now: Date = new Date()): number {
   return sign * (hours + minutes / 60);
 }
 
-export function getCurrentTradingSessionRange(now: Date = new Date()): { start: Date; end: Date; tradingDate: string } {
+export function getCurrentTradingSessionRange(now: Date = new Date()): {
+  overnightStart: Date;
+  preStart: Date;
+  start: Date;
+  end: Date;
+  tradingDate: string;
+} {
   const tradingDate = mostRecentTradingSessionDateKey(now);
+  const overnightStart = createETDate(shiftDateKey(tradingDate, -1), 21, 0);
+  const preStart = createETDate(tradingDate, 4, 0);
   return {
     tradingDate,
-    start: createETDate(tradingDate, 4, 0),
+    overnightStart,
+    preStart,
+    start: preStart,
     end: createETDate(tradingDate, 20, 0),
   };
 }
@@ -209,14 +231,30 @@ export function isAfterHours(now: Date = new Date()): boolean {
   return et.minutesFromMidnight >= regularCloseMinutes(et.dateKey) && et.minutesFromMidnight < AFTER_HOURS_CLOSE_MINUTES;
 }
 
-export function isLiveMarketSession(now: Date = new Date()): boolean {
-  return isPreMarket(now) || isMarketOpen(now) || isAfterHours(now);
+// 23/5 overnight session: 9:00 p.m.–3:59 a.m. ET (Sun–Thu nights), carrying
+// the next calendar day's trade date. Per the CTA/UTP SIP holiday rule, no
+// overnight session starts the evening before a market holiday, and a holiday
+// evening opens at 9:00 p.m. ET when the following day is a trading day.
+export function isOvernight(now: Date = new Date()): boolean {
+  const et = parseETParts(now);
+  if (et.minutesFromMidnight >= OVERNIGHT_OPEN_MINUTES) {
+    return isTradingDateKey(shiftDateKey(et.dateKey, 1));
+  }
+  if (et.minutesFromMidnight < PRE_MARKET_OPEN_MINUTES) {
+    return isTradingDateKey(et.dateKey);
+  }
+  return false;
 }
 
-export function getMarketStatus(now: Date = new Date()): 'open' | 'pre-market' | 'after-hours' | 'closed' {
+export function isLiveMarketSession(now: Date = new Date()): boolean {
+  return isOvernight(now) || isPreMarket(now) || isMarketOpen(now) || isAfterHours(now);
+}
+
+export function getMarketStatus(now: Date = new Date()): 'open' | 'pre-market' | 'after-hours' | 'overnight' | 'closed' {
   if (isMarketOpen(now)) return 'open';
   if (isPreMarket(now)) return 'pre-market';
   if (isAfterHours(now)) return 'after-hours';
+  if (isOvernight(now)) return 'overnight';
   return 'closed';
 }
 

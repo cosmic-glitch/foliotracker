@@ -9,6 +9,7 @@ export function MarketStatusBadge({ status }: MarketStatusBadgeProps) {
     'open': { label: 'Market Open', shortLabel: 'Mkt Open', color: 'text-positive', dotColor: 'bg-positive' },
     'pre-market': { label: 'Pre-Market', shortLabel: 'Pre-Mkt', color: 'text-amber-500', dotColor: 'bg-amber-500' },
     'after-hours': { label: 'After Hours', shortLabel: 'After Hrs', color: 'text-amber-500', dotColor: 'bg-amber-500' },
+    'overnight': { label: 'Overnight', shortLabel: 'Overnight', color: 'text-indigo-500', dotColor: 'bg-indigo-500' },
     'closed': { label: 'Market Closed', shortLabel: 'Mkt Closed', color: 'text-text-secondary', dotColor: 'bg-text-secondary' },
   };
 

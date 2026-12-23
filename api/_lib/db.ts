@@ -773,6 +773,92 @@ export async function upsertDailyPrice(
   if (error) throw error;
 }
 
+export interface DbOvernightBar {
+  trading_date: string;
+  ticker: string;
+  ts: string;
+  price: number;
+}
+
+export async function upsertOvernightBars(rows: DbOvernightBar[]): Promise<void> {
+  if (rows.length === 0) return;
+
+  const { error } = await supabase
+    .from('overnight_bars')
+    .upsert(rows, { onConflict: 'trading_date,ticker,ts' });
+
+  if (error) throw error;
+}
+
+// Fetch all sampled 1-minute overnight bars for a trading date across a set of
+// tickers. Paginated explicitly (PostgREST caps a single response at 1000 rows;
+// 50 tickers × 420 minutes = 21k rows). Deterministic sort keeps page boundaries
+// stable.
+export async function getOvernightBars(
+  tradingDate: string,
+  tickers: string[],
+): Promise<Map<string, Array<{ date: string; close: number }>>> {
+  const result = new Map<string, Array<{ date: string; close: number }>>();
+  if (tickers.length === 0) return result;
+
+  const PAGE_SIZE = 1000;
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from('overnight_bars')
+      .select('ticker, ts, price')
+      .eq('trading_date', tradingDate)
+      .in('ticker', tickers)
+      .order('ticker', { ascending: true })
+      .order('ts', { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
+
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+
+    for (const row of data as Array<{ ticker: string; ts: string; price: number }>) {
+      let list = result.get(row.ticker);
+      if (!list) {
+        list = [];
+        result.set(row.ticker, list);
+      }
+      list.push({ date: new Date(row.ts).toISOString(), close: Number(row.price) });
+    }
+
+    if (data.length < PAGE_SIZE) break;
+  }
+
+  return result;
+}
+
+// Fetch one ticker's sampled 1-minute overnight bars for a trading date
+// (at most ~420 rows per night, well under PostgREST's 1000-row cap).
+export async function getTickerOvernightBars(
+  tradingDate: string,
+  ticker: string,
+): Promise<Array<{ date: string; close: number }>> {
+  const { data, error } = await supabase
+    .from('overnight_bars')
+    .select('ts, price')
+    .eq('trading_date', tradingDate)
+    .eq('ticker', ticker)
+    .order('ts', { ascending: true });
+
+  if (error) throw error;
+  return ((data || []) as Array<{ ts: string; price: number }>).map((row) => ({
+    date: new Date(row.ts).toISOString(),
+    close: Number(row.price),
+  }));
+}
+
+export async function pruneOvernightBars(beforeTradingDate: string): Promise<void> {
+  const { error } = await supabase
+    .from('overnight_bars')
+    .delete()
+    .lt('trading_date', beforeTradingDate);
+
+  if (error) throw error;
+}
+
 // Portfolio viewers functions (for selective visibility)
 // Redis-cached (see the auth cache in redis.ts); isAllowedViewer reads it too.
 export async function getPortfolioViewers(portfolioId: string): Promise<string[]> {

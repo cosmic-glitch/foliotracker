@@ -99,3 +99,24 @@ export function fromAth(state: AthState | null | undefined, dayChange: number, d
     changePercent: (indexNow / state.peakIndex - 1) * 100,
   };
 }
+
+// Pure cache-freshness decision for ensureAthCache (ath-cache.ts):
+// - When `force` is true, always rebuild.
+// - Once the prior day's post-close recording window is closed (`!isRecordingWindowOpen`,
+//   e.g. from ET midnight through the next close, or Sunday 9 p.m. ET), rebuild
+//   until the finalized marker is written — so a missed/failed 00:00 ET tick
+//   retries cleanly on the next 5-minute tick.
+// - While the evening recording window is open (e.g. 9 p.m.–11:59 p.m. ET on a
+//   weekday, or 4:15 p.m.–8:59 p.m. ET), build once when the cache is cold.
+export function shouldBuildAthCache(opts: {
+  force: boolean;
+  isRecordingWindowOpen: boolean;
+  hasCachedStates: boolean;
+  isFinalizedCached: boolean;
+}): boolean {
+  if (opts.force) return true;
+  if (!opts.isRecordingWindowOpen) {
+    return !opts.isFinalizedCached;
+  }
+  return !opts.hasCachedStates;
+}

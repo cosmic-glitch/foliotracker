@@ -19,11 +19,34 @@ import {
   upsertPortfolioDailyValues,
   getRecentPortfolioDailyValues,
   getRecentHoldingsEdits,
+  upsertOvernightBars,
+  getOvernightBars,
+  pruneOvernightBars,
   type DbPortfolioDailyValue,
   type DbHoldingsHistory,
+  type DbOvernightBar,
 } from './db.js';
 import { getMultipleQuotes, getHistoricalData } from './yahoo.js';
-import { getCurrentTradingSessionRange, getMarketStatus, isLiveMarketSession, isDailyNavStale, createETDate, getDailyValueRecordDate, previousTradingDateKey, shiftDateKey } from './cache.js';
+import {
+  getCurrentTradingSessionRange,
+  getMarketStatus,
+  isLiveMarketSession,
+  isOvernight,
+  isDailyNavStale,
+  createETDate,
+  getDailyValueRecordDate,
+  previousTradingDateKey,
+  shiftDateKey,
+} from './cache.js';
+import {
+  OVERNIGHT_BENCHMARK_TICKERS,
+  floorToMinuteIso,
+  getOvernightQuotes,
+  mergeOvernightAndIntradayBars,
+  readDaytimeOvernightBarsCache,
+  rollOvernightPreviousClose,
+  writeDaytimeOvernightBarsCache,
+} from './overnight.js';
 import { setSnapshotInRedis, setPricesInRedis } from './redis.js';
 import {
   closedTodayTickers,
@@ -516,9 +539,15 @@ async function compute1DHistory(
     for (const { ticker, shares, edits } of lines) {
       const p = priceMaps.get(ticker)?.get(timestamp);
       if (p) lastPrice.set(ticker, p);
-      // No print yet (or no intraday data at all, e.g. once-daily funds):
-      // carry the last print, else the current price.
-      const price = lastPrice.get(ticker) ?? currentPrices.get(ticker)?.currentPrice;
+      // Before a ticker's first intraday print, hold its previous close so a
+      // name that doesn't trade overnight/pre-market doesn't jump early to its
+      // later daytime price. Instruments with no intraday tape at all (e.g.
+      // once-daily mutual funds) keep currentPrice as before.
+      const price =
+        lastPrice.get(ticker) ??
+        (priceMaps.has(ticker)
+          ? currentPrices.get(ticker)?.previousClose ?? currentPrices.get(ticker)?.currentPrice
+          : currentPrices.get(ticker)?.currentPrice);
       if (!price) continue;
       let sharesAt = shares;
       let pendingFlow = 0;
@@ -620,6 +649,260 @@ function computeBenchmarkHistory(
   }));
 }
 
+const OVERNIGHT_RETENTION_DAYS = 5;
+
+// Fetch finalized overnight_bars for the daytime/closed 1D prefix, using the
+// VM's /tmp cache so 1-minute daytime ticks don't re-read ~20k immutable rows
+// from Supabase every minute.
+async function getFinalizedOvernightBars(
+  tradingDate: string,
+  tickerArray: string[],
+): Promise<Map<string, Array<{ date: string; close: number }>>> {
+  const cached = readDaytimeOvernightBarsCache(tradingDate);
+  if (cached) {
+    const missing = tickerArray.filter((t) => !cached.tickers.has(t));
+    if (missing.length === 0) {
+      return cached.bars;
+    }
+    const fetchedMissing = await getOvernightBars(tradingDate, missing);
+    for (const t of missing) {
+      cached.tickers.add(t);
+      const bars = fetchedMissing.get(t);
+      if (bars && bars.length > 0) cached.bars.set(t, bars);
+    }
+    writeDaytimeOvernightBarsCache(tradingDate, cached.tickers, cached.bars);
+    return cached.bars;
+  }
+
+  const fetched = await getOvernightBars(tradingDate, tickerArray);
+  writeDaytimeOvernightBarsCache(tradingDate, tickerArray, fetched);
+  return fetched;
+}
+
+// Resolve 1D intraday bars + effective/regular price maps for the active
+// session, handling both the 23/5 overnight window (9 p.m.–3:59 a.m. ET) and
+// the 4 a.m.–8 p.m. ET / closed windows uniformly across full & single-portfolio
+// refreshes. Expects `rollOvernightPreviousClose` to have already run when
+// `isOvernight(now)` is true.
+async function resolveSessionPricesAndIntraday(opts: {
+  tickerArray: string[];
+  extraOvernightTickers?: readonly string[];
+  priceMap: Map<string, PriceData>;
+  quoteTimes: Map<string, number | null>;
+  instrumentTypes: Map<string, string>;
+  staleTickers: ReadonlySet<string>;
+  cachedUpdatedAt: ReadonlyMap<string, number>;
+  sessionRange: ReturnType<typeof getCurrentTradingSessionRange>;
+  now: Date;
+  pruneOldBars?: boolean;
+}): Promise<{
+  regularPriceMap: Map<string, PriceData>;
+  intradayPrices: Map<string, Array<{ date: string; close: number }>>;
+}> {
+  const {
+    tickerArray,
+    extraOvernightTickers = [],
+    priceMap,
+    quoteTimes,
+    instrumentTypes,
+    staleTickers,
+    cachedUpdatedAt,
+    sessionRange,
+    now,
+    pruneOldBars = false,
+  } = opts;
+  const intradayPrices = new Map<string, Array<{ date: string; close: number }>>();
+  const regularPriceMap = new Map<string, PriceData>();
+
+  if (isOvernight(now)) {
+    const overnightStartMs = sessionRange.overnightStart.getTime();
+
+    // Save regular market prices BEFORE overnight overrides so `recordDailyValues`
+    // (which runs until ET midnight for late fund NAVs) keeps official
+    // regular-session closes untouched. For a non-crypto ticker that fell back
+    // to a price_cache row written earlier tonight, `previousClose` is the 4 p.m.
+    // close while `currentPrice` is already an overnight print.
+    for (const [ticker, price] of priceMap.entries()) {
+      const isStaleOvernightCache =
+        staleTickers.has(ticker) &&
+        instrumentTypes.get(ticker) !== 'Crypto' &&
+        (cachedUpdatedAt.get(ticker) == null || cachedUpdatedAt.get(ticker)! >= overnightStartMs);
+      if (isStaleOvernightCache) {
+        regularPriceMap.set(ticker, {
+          currentPrice: price.previousClose,
+          previousClose: price.previousClose,
+          changePercent: 0,
+        });
+      } else {
+        regularPriceMap.set(ticker, { ...price });
+      }
+    }
+
+    // 24/7 instruments (e.g. Crypto) don't trade on BOATS (`overnight_bars`);
+    // fetch their live 1-minute Yahoo tape so crypto portfolios keep a real
+    // 1D chart overnight.
+    const live247Tickers = tickerArray.filter((ticker) => {
+      if (instrumentTypes.get(ticker) === 'Crypto') return true;
+      const regTime = quoteTimes.get(ticker) ?? null;
+      return regTime != null && regTime >= overnightStartMs;
+    });
+    const live247Set = new Set(live247Tickers);
+
+    // Fetch live overnight quotes in one batched Yahoo v7 call alongside any
+    // 24/7 crypto 1-minute bars, and persist the minute-floored sample into
+    // `overnight_bars`.
+    const sampleTickers = Array.from(new Set([...tickerArray, ...extraOvernightTickers]));
+    const [overnightQuotes, live247Results] = await Promise.all([
+      getOvernightQuotes(sampleTickers, overnightStartMs),
+      Promise.all(
+        live247Tickers.map(async (ticker) => {
+          const data = await getHistoricalData(ticker, sessionRange.overnightStart, now, '1m', true);
+          return { ticker, data };
+        }),
+      ),
+    ]);
+    const minuteIso = floorToMinuteIso(now);
+
+    const barRows: DbOvernightBar[] = [];
+    for (const [ticker, q] of overnightQuotes.entries()) {
+      barRows.push({
+        trading_date: sessionRange.tradingDate,
+        ticker,
+        ts: minuteIso,
+        price: q.price,
+      });
+    }
+
+    if (barRows.length > 0) {
+      try {
+        await upsertOvernightBars(barRows);
+      } catch (err) {
+        console.warn('[overnight] failed to upsert overnight_bars:', err);
+      }
+    }
+
+    if (pruneOldBars && now.getUTCMinutes() === 0) {
+      try {
+        await pruneOvernightBars(shiftDateKey(sessionRange.tradingDate, -OVERNIGHT_RETENTION_DAYS));
+      } catch (err) {
+        console.warn('[overnight] failed to prune old overnight_bars:', err);
+      }
+    }
+
+    // Load tonight's accumulated overnight bars for non-24/7 tickers.
+    const overnightLookupTickers = tickerArray.filter((t) => !live247Set.has(t));
+    try {
+      const stored = await getOvernightBars(sessionRange.tradingDate, overnightLookupTickers);
+      for (const ticker of overnightLookupTickers) {
+        intradayPrices.set(ticker, stored.get(ticker) ?? []);
+      }
+    } catch (err) {
+      console.warn('[overnight] failed to read overnight_bars, using current sample only:', err);
+      for (const ticker of overnightLookupTickers) {
+        const q = overnightQuotes.get(ticker);
+        intradayPrices.set(ticker, q ? [{ date: minuteIso, close: q.price }] : []);
+      }
+    }
+
+    for (const { ticker, data } of live247Results) {
+      intradayPrices.set(ticker, data);
+    }
+
+    // Apply accumulated bars first (gracefully covers a brief v7 blip), then
+    // overlay any live overnight quote from this tick.
+    applyIntradayPriceOverrides(priceMap, intradayPrices);
+    for (const [ticker, q] of overnightQuotes.entries()) {
+      const existing = priceMap.get(ticker);
+      if (!existing) continue;
+      const changePercent =
+        existing.previousClose > 0
+          ? ((q.price - existing.previousClose) / existing.previousClose) * 100
+          : 0;
+      priceMap.set(ticker, {
+        currentPrice: q.price,
+        previousClose: existing.previousClose,
+        changePercent,
+      });
+    }
+
+    return { regularPriceMap, intradayPrices };
+  }
+
+  // Pre-market, regular, after-hours, or closed (8–9 p.m. pause / weekend /
+  // holiday): fetch Yahoo's 4 a.m.–8 p.m. 1-minute bars and prepend that
+  // session's sampled overnight bars ahead of 4 a.m. ET.
+  const intradayEnd = isLiveMarketSession(now) ? now : sessionRange.end;
+  const preStartMs = sessionRange.preStart.getTime();
+
+  const [intradayResults, storedOvernight] = await Promise.all([
+    Promise.all(
+      tickerArray.map(async (ticker) => {
+        const data = await getHistoricalData(ticker, sessionRange.preStart, intradayEnd, '1m', true);
+        return { ticker, data };
+      }),
+    ),
+    getFinalizedOvernightBars(sessionRange.tradingDate, tickerArray).catch((err) => {
+      console.warn('[overnight] failed to read overnight_bars for prefix:', err);
+      return new Map<string, Array<{ date: string; close: number }>>();
+    }),
+  ]);
+
+  for (const { ticker, data } of intradayResults) {
+    intradayPrices.set(
+      ticker,
+      mergeOvernightAndIntradayBars(storedOvernight.get(ticker), data, preStartMs),
+    );
+  }
+
+  // Save regular market prices BEFORE intraday overrides.
+  for (const [ticker, price] of priceMap.entries()) {
+    regularPriceMap.set(ticker, { ...price });
+  }
+
+  // Use latest intraday close as current price where available.
+  applyIntradayPriceOverrides(priceMap, intradayPrices);
+
+  return { regularPriceMap, intradayPrices };
+}
+
+// Lightweight 1-minute overnight sampler called by the VM cron between full
+// snapshot refreshes: one batched Yahoo v7 call + one Postgres upsert, zero
+// Redis commands. Keeps 1-minute resolution for 23-hour charts without paying
+// full snapshot/Redis write cost every minute overnight.
+export async function sampleOvernightBars(now: Date = new Date()): Promise<number> {
+  if (!isOvernight(now)) return 0;
+
+  const sessionRange = getCurrentTradingSessionRange(now);
+  const portfolios = await getPortfolios();
+  const tickers = new Set<string>(OVERNIGHT_BENCHMARK_TICKERS);
+  for (const portfolio of portfolios) {
+    const holdings = await getHoldings(portfolio.id);
+    for (const h of holdings) {
+      if (!h.is_static) tickers.add(h.ticker);
+    }
+  }
+
+  const overnightQuotes = await getOvernightQuotes(
+    Array.from(tickers),
+    sessionRange.overnightStart.getTime(),
+  );
+  const minuteIso = floorToMinuteIso(now);
+  const rows: DbOvernightBar[] = [];
+  for (const [ticker, q] of overnightQuotes.entries()) {
+    rows.push({
+      trading_date: sessionRange.tradingDate,
+      ticker,
+      ts: minuteIso,
+      price: q.price,
+    });
+  }
+
+  if (rows.length > 0) {
+    await upsertOvernightBars(rows);
+  }
+  return rows.length;
+}
+
 // Refresh all portfolio snapshots
 export async function refreshAllSnapshots(): Promise<void> {
   console.log('Starting refresh of all portfolio snapshots...');
@@ -682,6 +965,7 @@ export async function refreshAllSnapshots(): Promise<void> {
 
   // Fall back to cached prices for any tickers that Yahoo failed to return
   const staleTickers = new Set<string>();
+  const cachedUpdatedAt = new Map<string, number>();
   const missingTickers = tickerArray.filter(t => !priceMap.has(t));
   if (missingTickers.length > 0) {
     console.warn(`Yahoo failed for ${missingTickers.length} tickers, falling back to price_cache: ${missingTickers.join(', ')}`);
@@ -693,6 +977,8 @@ export async function refreshAllSnapshots(): Promise<void> {
         changePercent: cached.change_percent,
       });
       staleTickers.add(ticker);
+      const updatedMs = Date.parse(cached.updated_at);
+      if (Number.isFinite(updatedMs)) cachedUpdatedAt.set(ticker, updatedMs);
     }
     const stillMissing = missingTickers.filter(t => !priceMap.has(t));
     if (stillMissing.length > 0) {
@@ -709,6 +995,16 @@ export async function refreshAllSnapshots(): Promise<void> {
   console.log('Fetching 30D historical data...');
   const today = new Date();
   const sessionRange = getCurrentTradingSessionRange(today);
+  if (isOvernight(today)) {
+    rollOvernightPreviousClose(
+      priceMap,
+      quoteTimes,
+      sessionRange.overnightStart.getTime(),
+      staleTickers,
+      cachedUpdatedAt,
+      instrumentTypes,
+    );
+  }
   const tradingDate = sessionRange.tradingDate;
   const thirtyDayCutoff = getThirtyDayCutoffDate(tradingDate);
   // Look back a few extra days for holdings_history so edits made on the evening
@@ -800,29 +1096,20 @@ export async function refreshAllSnapshots(): Promise<void> {
     }
   }
 
-  // Fetch 1D intraday data for the current/most recent trading session
-  const intradayPrices = new Map<string, Array<{ date: string; close: number }>>();
-  console.log('Fetching 1D intraday data...');
-  const intradayEnd = isLiveMarketSession(today) ? today : sessionRange.end;
-
-  const intradayPromises = tickerArray.map(async (ticker) => {
-    const data = await getHistoricalData(ticker, sessionRange.start, intradayEnd, '1m', true);
-    return { ticker, data };
+  // Fetch 1D intraday / overnight data for the current or most recent session.
+  console.log(isOvernight(today) ? 'Fetching overnight quotes & bars...' : 'Fetching 1D intraday data...');
+  const { regularPriceMap, intradayPrices } = await resolveSessionPricesAndIntraday({
+    tickerArray,
+    extraOvernightTickers: OVERNIGHT_BENCHMARK_TICKERS,
+    priceMap,
+    quoteTimes,
+    instrumentTypes,
+    staleTickers,
+    cachedUpdatedAt,
+    sessionRange,
+    now: today,
+    pruneOldBars: true,
   });
-
-  const intradayResults = await Promise.all(intradayPromises);
-  for (const { ticker, data } of intradayResults) {
-    intradayPrices.set(ticker, data);
-  }
-
-  // Save regular market prices BEFORE intraday overrides
-  const regularPriceMap = new Map<string, PriceData>();
-  for (const [ticker, price] of priceMap.entries()) {
-    regularPriceMap.set(ticker, { ...price });
-  }
-
-  // Use latest intraday close as current price where available.
-  applyIntradayPriceOverrides(priceMap, intradayPrices);
 
   // Zero out stale prior-session day change for funds that haven't repriced yet.
   applyDailyNavStaleReset(priceMap, instrumentTypes, quoteTimes, today);
@@ -974,6 +1261,7 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
 
   // Fall back to cached prices for any tickers that Yahoo failed to return
   const staleTickers = new Set<string>();
+  const cachedUpdatedAt = new Map<string, number>();
   const missingTickers = tickers.filter(t => !priceMap.has(t));
   if (missingTickers.length > 0) {
     console.warn(`Yahoo failed for ${missingTickers.length} tickers, falling back to price_cache: ${missingTickers.join(', ')}`);
@@ -985,6 +1273,8 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
         changePercent: cached.change_percent,
       });
       staleTickers.add(ticker);
+      const updatedMs = Date.parse(cached.updated_at);
+      if (Number.isFinite(updatedMs)) cachedUpdatedAt.set(ticker, updatedMs);
     }
     const stillMissing = missingTickers.filter(t => !priceMap.has(t));
     if (stillMissing.length > 0) {
@@ -1000,6 +1290,16 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
   // 30-day window so their exit flows are priced on exit day).
   const today = new Date();
   const sessionRange = getCurrentTradingSessionRange(today);
+  if (isOvernight(today)) {
+    rollOvernightPreviousClose(
+      priceMap,
+      quoteTimes,
+      sessionRange.overnightStart.getTime(),
+      staleTickers,
+      cachedUpdatedAt,
+      instrumentTypes,
+    );
+  }
   const singleTradingDate = sessionRange.tradingDate;
   const thirtyDayCutoff = getThirtyDayCutoffDate(singleTradingDate);
   const recentEditsSinceIso = createETDate(shiftDateKey(thirtyDayCutoff, -5), 0, 0).toISOString();
@@ -1078,28 +1378,17 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
     }
   }
 
-  // Fetch 1D intraday data for the current/most recent trading session.
-  const intradayPrices = new Map<string, Array<{ date: string; close: number }>>();
-  const intradayEnd = isLiveMarketSession(today) ? today : sessionRange.end;
-
-  const intradayPromises = tickers.map(async (ticker) => {
-    const data = await getHistoricalData(ticker, sessionRange.start, intradayEnd, '1m', true);
-    return { ticker, data };
+  // Fetch 1D intraday / overnight data for the current or most recent session.
+  const { regularPriceMap, intradayPrices } = await resolveSessionPricesAndIntraday({
+    tickerArray: tickers,
+    priceMap,
+    quoteTimes,
+    instrumentTypes,
+    staleTickers,
+    cachedUpdatedAt,
+    sessionRange,
+    now: today,
   });
-
-  const intradayResults = await Promise.all(intradayPromises);
-  for (const { ticker, data } of intradayResults) {
-    intradayPrices.set(ticker, data);
-  }
-
-  // Save regular market prices BEFORE intraday overrides
-  const regularPriceMap = new Map<string, PriceData>();
-  for (const [ticker, price] of priceMap.entries()) {
-    regularPriceMap.set(ticker, { ...price });
-  }
-
-  // Use latest intraday close as current price where available.
-  applyIntradayPriceOverrides(priceMap, intradayPrices);
 
   // Zero out stale prior-session day change for funds that haven't repriced yet.
   applyDailyNavStaleReset(priceMap, instrumentTypes, quoteTimes, today);

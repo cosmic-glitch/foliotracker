@@ -26,8 +26,15 @@ export interface OvernightQuote {
 // overnight bars.
 export const OVERNIGHT_BENCHMARK_TICKERS = ['SPY', 'VOO', 'QQQ'] as const;
 
-const USER_AGENT =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+// Yahoo's edge rate-limits certain over-used Chrome UA strings on
+// /v1/test/getcrumb with HTTP 429 ("Edge: Too Many Requests"). Lead with the
+// minimal UA already used by api/_lib/yahoo.ts, with a fallback UA + host pair
+// in case one gets throttled.
+const USER_AGENTS = [
+  'Mozilla/5.0',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+] as const;
+const YAHOO_HOSTS = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'] as const;
 const CRUMB_CACHE_PATH = '/tmp/foliotracker-yahoo-crumb.json';
 const CRUMB_TTL_MS = 6 * 60 * 60 * 1000;
 const BATCH_SIZE = 100;
@@ -45,6 +52,8 @@ const PRE_ROLL_GRACE_MS = 60 * 60 * 1000;
 interface CrumbCache {
   cookie: string;
   crumb: string;
+  userAgent: string;
+  host: string;
   fetchedAt: number;
 }
 
@@ -58,9 +67,19 @@ function readDiskCrumb(): CrumbCache | null {
       typeof parsed.cookie === 'string' &&
       typeof parsed.crumb === 'string' &&
       parsed.crumb.length > 0 &&
+      typeof parsed.userAgent === 'string' &&
+      parsed.userAgent.length > 0 &&
+      typeof parsed.host === 'string' &&
+      parsed.host.length > 0 &&
       typeof parsed.fetchedAt === 'number'
     ) {
-      return { cookie: parsed.cookie, crumb: parsed.crumb, fetchedAt: parsed.fetchedAt };
+      return {
+        cookie: parsed.cookie,
+        crumb: parsed.crumb,
+        userAgent: parsed.userAgent,
+        host: parsed.host,
+        fetchedAt: parsed.fetchedAt,
+      };
     }
   } catch {
     // Missing or unreadable cache file — fetch fresh below.
@@ -70,7 +89,9 @@ function readDiskCrumb(): CrumbCache | null {
 
 function writeDiskCrumb(cache: CrumbCache): void {
   try {
-    fs.writeFileSync(CRUMB_CACHE_PATH, JSON.stringify(cache), { mode: 0o600 });
+    const tmpPath = `${CRUMB_CACHE_PATH}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(cache), { mode: 0o600 });
+    fs.renameSync(tmpPath, CRUMB_CACHE_PATH);
   } catch {
     // Non-fatal (e.g. read-only filesystem).
   }
@@ -90,41 +111,62 @@ function isFreshCrumb(cache: CrumbCache | null, nowMs: number): cache is CrumbCa
 }
 
 async function fetchFreshCrumb(): Promise<CrumbCache> {
-  const initRes = await fetch('https://fc.yahoo.com', {
-    headers: { 'User-Agent': USER_AGENT },
-    redirect: 'manual',
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  let lastError: Error = new Error('Yahoo getcrumb failed');
 
-  const rawCookies =
-    typeof initRes.headers.getSetCookie === 'function'
-      ? initRes.headers.getSetCookie()
-      : [initRes.headers.get('set-cookie')].filter((v): v is string => !!v);
-  const cookie = rawCookies
-    .map((c) => c.split(';')[0]?.trim())
-    .filter(Boolean)
-    .join('; ');
+  for (const userAgent of USER_AGENTS) {
+    let cookie = '';
+    try {
+      const initRes = await fetch('https://fc.yahoo.com', {
+        headers: { 'User-Agent': userAgent },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
 
-  if (!cookie) {
-    throw new Error('Yahoo fc.yahoo.com returned no session cookie');
+      const rawCookies =
+        typeof initRes.headers.getSetCookie === 'function'
+          ? initRes.headers.getSetCookie()
+          : [initRes.headers.get('set-cookie')].filter((v): v is string => !!v);
+      cookie = rawCookies
+        .map((c) => c.split(';')[0]?.trim())
+        .filter(Boolean)
+        .join('; ');
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      continue;
+    }
+
+    if (!cookie) {
+      lastError = new Error('Yahoo fc.yahoo.com returned no session cookie');
+      continue;
+    }
+
+    for (const host of YAHOO_HOSTS) {
+      try {
+        const crumbRes = await fetch(`https://${host}/v1/test/getcrumb`, {
+          headers: { 'User-Agent': userAgent, Cookie: cookie },
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        if (!crumbRes.ok) {
+          lastError = new Error(`Yahoo getcrumb (${host}) failed with HTTP ${crumbRes.status}`);
+          continue;
+        }
+        const crumb = (await crumbRes.text()).trim();
+        if (!crumb || crumb.startsWith('<')) {
+          lastError = new Error(`Yahoo getcrumb (${host}) returned invalid token`);
+          continue;
+        }
+
+        const next: CrumbCache = { cookie, crumb, userAgent, host, fetchedAt: Date.now() };
+        memoryCrumb = next;
+        writeDiskCrumb(next);
+        return next;
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+      }
+    }
   }
 
-  const crumbRes = await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb', {
-    headers: { 'User-Agent': USER_AGENT, Cookie: cookie },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
-  if (!crumbRes.ok) {
-    throw new Error(`Yahoo getcrumb failed with HTTP ${crumbRes.status}`);
-  }
-  const crumb = (await crumbRes.text()).trim();
-  if (!crumb || crumb.startsWith('<')) {
-    throw new Error('Yahoo getcrumb returned invalid token');
-  }
-
-  const next: CrumbCache = { cookie, crumb, fetchedAt: Date.now() };
-  memoryCrumb = next;
-  writeDiskCrumb(next);
-  return next;
+  throw lastError;
 }
 
 async function getCrumb(forceRefresh = false): Promise<CrumbCache> {
@@ -155,16 +197,25 @@ async function fetchBatch(
   crumbCache: CrumbCache,
   attempt = 0,
   refreshedAuth = false,
-): Promise<RawYahooV7Quote[]> {
+): Promise<{ quotes: RawYahooV7Quote[]; auth: CrumbCache }> {
   const url =
-    `https://query1.finance.yahoo.com/v7/finance/quote` +
+    `https://${crumbCache.host}/v7/finance/quote` +
     `?symbols=${encodeURIComponent(symbols.join(','))}` +
     `&overnightPrice=true&crumb=${encodeURIComponent(crumbCache.crumb)}`;
 
-  const res = await fetch(url, {
-    headers: { 'User-Agent': USER_AGENT, Cookie: crumbCache.cookie },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { 'User-Agent': crumbCache.userAgent, Cookie: crumbCache.cookie },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (err) {
+    if (attempt < MAX_RETRIES) {
+      await new Promise((r) => setTimeout(r, INITIAL_RETRY_DELAY_MS * 2 ** attempt));
+      return fetchBatch(symbols, crumbCache, attempt + 1, refreshedAuth);
+    }
+    throw err;
+  }
 
   if ((res.status === 401 || res.status === 403) && !refreshedAuth) {
     clearCrumbCache();
@@ -182,7 +233,7 @@ async function fetchBatch(
   }
 
   const data = (await res.json()) as { quoteResponse?: { result?: RawYahooV7Quote[] } };
-  return data.quoteResponse?.result ?? [];
+  return { quotes: data.quoteResponse?.result ?? [], auth: crumbCache };
 }
 
 // Fetch live overnight quotes for `symbols` in batched requests. Only accepts
@@ -202,11 +253,12 @@ export async function getOvernightQuotes(
   const minTradeTimeMs = sessionOvernightStartMs - PRE_ROLL_GRACE_MS;
 
   try {
-    const auth = await getCrumb();
+    let auth = await getCrumb();
     for (let i = 0; i < unique.length; i += BATCH_SIZE) {
       const chunk = unique.slice(i, i + BATCH_SIZE);
-      const rawQuotes = await fetchBatch(chunk, auth);
-      for (const q of rawQuotes) {
+      const batch = await fetchBatch(chunk, auth);
+      auth = batch.auth;
+      for (const q of batch.quotes) {
         if (!q.symbol) continue;
         const price = q.overnightMarketPrice;
         const rawTime = q.overnightMarketTime;

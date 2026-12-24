@@ -503,17 +503,23 @@ function computeMarketMovers(
         h.instrumentType === 'Common Stock' || h.instrumentType === 'ETF';
       if (!eligible) continue;
 
-      // Regular-hours move: regular-session close vs previous close. Falls
-      // back to the (extended) current price when a snapshot predates
-      // regularMarketPrice — which also zeroes the extended-only move below,
-      // since the two prices then coincide.
+      // Regular-hours move: regular-session close vs previous close. During
+      // 23/5 overnight `previousClose` rolls to the 4 p.m. close, so use
+      // `priorPreviousClose` when present to show the last completed regular
+      // session's close-to-close move on the "At Close" view.
       const regPrice =
         Number.isFinite(h.regularMarketPrice) && h.regularMarketPrice > 0
           ? h.regularMarketPrice
           : h.currentPrice;
+      const regPrevClose =
+        typeof h.priorPreviousClose === 'number' &&
+        Number.isFinite(h.priorPreviousClose) &&
+        h.priorPreviousClose > 0
+          ? h.priorPreviousClose
+          : h.previousClose;
       const changeRegular =
-        h.previousClose > 0
-          ? ((regPrice - h.previousClose) / h.previousClose) * 100
+        regPrevClose > 0
+          ? ((regPrice - regPrevClose) / regPrevClose) * 100
           : 0;
       // Extended-only move: latest pre/post-market print vs the regular close.
       // currentPrice carries the latest extended print (see the snapshot
@@ -701,7 +707,7 @@ function computeMarketMovers(
 // holdings don't price intraday and aren't considered. Self-heals once the new
 // NAV publishes — currentPrice then diverges from previousClose, so the
 // signature no longer matches. Only affects 1D; the 30D move stays knowable.
-function isDayChangeUnknown(snapshot: DbPortfolioSnapshot): boolean {
+function isDayChangeUnknown(snapshot: DbPortfolioSnapshot, usePriorClose = false): boolean {
   const tradeable = snapshot.holdings_json.filter((h) => !h.isStatic);
   if (tradeable.length === 0) return false;
   return tradeable.every((h) => {
@@ -710,11 +716,18 @@ function isDayChangeUnknown(snapshot: DbPortfolioSnapshot): boolean {
     if (!isOnceDailyFund) return false;
     // Stale-NAV reset signature: flat across both price bases (the reset sets
     // previousClose = currentPrice; regularMarketPrice already equals it).
+    // On the "At Close" view during overnight, compare against priorPreviousClose
+    // when present so a funds-only portfolio shows its last closing move.
     const regPrice =
       Number.isFinite(h.regularMarketPrice) && h.regularMarketPrice > 0
         ? h.regularMarketPrice
         : h.currentPrice;
-    return h.previousClose === h.currentPrice && h.previousClose === regPrice;
+    const prevClose =
+      usePriorClose && typeof h.priorPreviousClose === 'number' && h.priorPreviousClose > 0
+        ? h.priorPreviousClose
+        : h.previousClose;
+    if (usePriorClose) return prevClose === regPrice;
+    return prevClose === h.currentPrice && prevClose === regPrice;
   });
 }
 
@@ -854,18 +867,42 @@ export default async function handler(
             }
           }
           // Trade-aware, like the snapshot's own day change (day-flows.ts).
-          const regular = dayTotals(
-            snapshot?.holdings_json ?? [],
-            snapshot?.day_closed_json,
-            (h) => (h.isStatic ? h.value : h.shares * h.regularMarketPrice),
-          );
+          // During 23/5 overnight `previousClose` rolls to the 4 p.m. close;
+          // when `priorPreviousClose` is present, compute the "At Close" view
+          // against the prior session's close so users can recap the last
+          // regular session without seeing 0%.
+          const hasPriorCloseBasis =
+            snapshot?.holdings_json.some(
+              (h) => !h.isStatic && typeof h.priorPreviousClose === 'number' && h.priorPreviousClose > 0,
+            ) ?? false;
+          const regular = hasPriorCloseBasis
+            ? dayTotals(
+                (snapshot?.holdings_json ?? []).map((h) => ({
+                  ...h,
+                  previousClose:
+                    typeof h.priorPreviousClose === 'number' && h.priorPreviousClose > 0
+                      ? h.priorPreviousClose
+                      : h.previousClose,
+                  dayBaseValue: undefined,
+                  dayFlow: undefined,
+                  dayFlowWeighted: undefined,
+                })),
+                undefined,
+                (h) => (h.isStatic ? h.value : h.shares * h.regularMarketPrice),
+              )
+            : dayTotals(
+                snapshot?.holdings_json ?? [],
+                snapshot?.day_closed_json,
+                (h) => (h.isStatic ? h.value : h.shares * h.regularMarketPrice),
+              );
           const regularTotalValue = regular.value;
           const regularDayChange = regular.dayChange;
           const regularDayChangePercent = regular.dayChangePercent;
 
           // True when today's 1D move can't be known yet (funds-only portfolio,
           // NAV not repriced). FE renders "—" and drops it from "Top today".
-          const dayChangeUnknown = snapshot ? isDayChangeUnknown(snapshot) : false;
+          const dayChangeUnknown = snapshot ? isDayChangeUnknown(snapshot, false) : false;
+          const regularDayChangeUnknown = snapshot ? isDayChangeUnknown(snapshot, true) : false;
 
           // 30D figures from the flow-adjusted actual-history series
           // (api/_lib/thirty-day.ts): dollar gain strips deposits/withdrawals,
@@ -885,13 +922,19 @@ export default async function handler(
           const regularThirtyDayChangePercent = reg30d.changePercent;
 
           // From ATH, cash flows excluded: the cached history of TWR steps
-          // plus today's trade-aware move (ath.ts).
+          // plus today's trade-aware move (ath.ts). During overnight the ATH
+          // baseline for the new trading date already includes the 4 p.m.
+          // close, so "At Close" folds in 0 rather than double-counting it.
           const ath = athMap[portfolio.id];
           const extAth = snapshot
             ? fromAth(ath, snapshot.day_change, snapshot.day_change_percent)
             : EMPTY_FROM_ATH;
           const regAth = snapshot
-            ? fromAth(ath, regularDayChange, regularDayChangePercent)
+            ? fromAth(
+                ath,
+                hasPriorCloseBasis ? 0 : regularDayChange,
+                hasPriorCloseBasis ? 0 : regularDayChangePercent,
+              )
             : EMPTY_FROM_ATH;
 
           if (hideAllValues) {
@@ -914,6 +957,7 @@ export default async function handler(
               regularAthChange: null,
               regularAthChangePercent: null,
               dayChangeUnknown: false,
+              regularDayChangeUnknown: false,
             };
           }
 
@@ -941,6 +985,7 @@ export default async function handler(
               regularAthChange: null,
               regularAthChangePercent: regAth.changePercent,
               dayChangeUnknown,
+              regularDayChangeUnknown,
               lastUpdated: snapshot?.updated_at,
             };
           }
@@ -965,6 +1010,7 @@ export default async function handler(
               regularAthChange: regAth.change,
               regularAthChangePercent: regAth.changePercent,
               dayChangeUnknown,
+              regularDayChangeUnknown,
               lastUpdated: snapshot.updated_at,
             };
           }
@@ -989,6 +1035,7 @@ export default async function handler(
             regularAthChange: null,
             regularAthChangePercent: null,
             dayChangeUnknown: false,
+            regularDayChangeUnknown: false,
           };
         })
       );

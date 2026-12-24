@@ -1313,6 +1313,11 @@ export interface SnapshotHolding {
   // written before this field was introduced lack it.
   marketCap?: number | null;
   regularMarketPrice: number;
+  // Prior completed regular session's previousClose (two sessions ago during
+  // 23/5 overnight when `previousClose` rolls to the 4 p.m. close). Lets the
+  // landing page's "At Close" switch show the last regular session's close-to-
+  // close move during overnight instead of 0%. Absent outside overnight.
+  priorPreviousClose?: number;
   // Trade-aware day change (day-flows.ts): present only on lines edited today.
   // Absent → held since the previous close (dayBaseValue = shares ×
   // previousClose, or value for static lines; no flow).

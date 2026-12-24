@@ -498,6 +498,9 @@ export interface OvernightPriceEntry {
 //
 // Run BEFORE `needsHistoricalRefresh` so split-divergence checks compare
 // against the right prior-session close.
+// Returns a map of ticker → unrolled prior-session previousClose for every
+// rolled ticker so the landing page's "At Close" switch can still display the
+// last completed regular session's close-to-close move during overnight.
 export function rollOvernightPreviousClose<T extends OvernightPriceEntry>(
   priceMap: Map<string, T>,
   quoteTimes: ReadonlyMap<string, number | null>,
@@ -505,7 +508,9 @@ export function rollOvernightPreviousClose<T extends OvernightPriceEntry>(
   staleTickers: ReadonlySet<string> = new Set(),
   cachedUpdatedAt: ReadonlyMap<string, number> = new Map(),
   instrumentTypes: ReadonlyMap<string, string> = new Map(),
-): void {
+): Map<string, number> {
+  const priorPreviousCloses = new Map<string, number>();
+
   for (const [ticker, price] of priceMap.entries()) {
     if (instrumentTypes.get(ticker) === 'Crypto') continue;
 
@@ -514,6 +519,7 @@ export function rollOvernightPreviousClose<T extends OvernightPriceEntry>(
       // Already written during tonight's overnight session (or timestamp unknown):
       // keep its stored previousClose intact.
       if (updatedAt == null || updatedAt >= overnightStartMs) continue;
+      if (price.previousClose > 0) priorPreviousCloses.set(ticker, price.previousClose);
       priceMap.set(ticker, {
         ...price,
         previousClose: price.currentPrice,
@@ -524,6 +530,7 @@ export function rollOvernightPreviousClose<T extends OvernightPriceEntry>(
 
     const regTime = quoteTimes.get(ticker) ?? null;
     if (regTime == null || regTime < overnightStartMs) {
+      if (price.previousClose > 0) priorPreviousCloses.set(ticker, price.previousClose);
       priceMap.set(ticker, {
         ...price,
         previousClose: price.currentPrice,
@@ -531,4 +538,6 @@ export function rollOvernightPreviousClose<T extends OvernightPriceEntry>(
       });
     }
   }
+
+  return priorPreviousCloses;
 }

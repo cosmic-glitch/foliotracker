@@ -64,7 +64,10 @@ function getDisplayChangePercent(
   // so the row renders "—" and is skipped from the "Top today" leader, rather
   // than falsely winning on a red day. (30D above is unaffected: a multi-week
   // move stays knowable even when today's NAV is a day stale.)
-  if (p.dayChangeUnknown) return null;
+  const unknown = showExtendedHours
+    ? p.dayChangeUnknown
+    : (p.regularDayChangeUnknown ?? p.dayChangeUnknown);
+  if (unknown) return null;
   return showExtendedHours
     ? (p.dayChangePercent ?? 0)
     : (p.regularDayChangePercent ?? p.dayChangePercent ?? 0);
@@ -100,7 +103,10 @@ function getDisplayDayChange(
       : p.regularAthChange ?? p.athChange;
     return change ?? null;
   }
-  if (p.dayChangeUnknown) return null;
+  const unknown = showExtendedHours
+    ? p.dayChangeUnknown
+    : (p.regularDayChangeUnknown ?? p.dayChangeUnknown);
+  if (unknown) return null;
   return showExtendedHours
     ? p.dayChange
     : p.regularDayChange ?? p.dayChange;
@@ -410,11 +416,8 @@ export function LandingPage() {
 
   // MoversStrip renders while it has rows or is still on its first load; when
   // it's hidden (quiet day) the switch drops to the Users tab row instead.
-  // Omit the switch element during regular hours and overnight so MoversStrip
-  // falls back to its "overnight" session pill (passing an element that renders
-  // null would still suppress the pill).
   const moversVisible = movers.length > 0 || isLoading;
-  const showSessionSwitch = marketStatus !== 'open' && marketStatus !== 'overnight';
+  const showSessionSwitch = marketStatus !== 'open';
   const sessionSwitch = showSessionSwitch ? (
     <SessionSwitch marketStatus={marketStatus} atClose={atClose} onChange={setAtClose} />
   ) : undefined;

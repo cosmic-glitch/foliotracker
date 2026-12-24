@@ -43,6 +43,7 @@ export interface Portfolio {
   // move and is excluded from the "Top today" leader. Optional so older cached
   // payloads (undefined) degrade to "known". Only affects 1D, not 30D.
   dayChangeUnknown?: boolean;
+  regularDayChangeUnknown?: boolean;
   lastUpdated?: string;
 }
 

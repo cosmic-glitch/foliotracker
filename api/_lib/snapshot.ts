@@ -214,6 +214,10 @@ function computeHoldings(
   // since the previous close.
   dayEdits: Map<string, DayEdits> = new Map(),
   thirtyDayCutoffDate?: string,
+  // Overnight only: unrolled prior-session previousClose per ticker so the
+  // landing page's "At Close" switch can still compute the last regular
+  // session's close-to-close move.
+  priorPreviousCloses?: ReadonlyMap<string, number>,
 ): { holdings: SnapshotHolding[]; totalValue: number; totalGain: number | null; totalGainPercent: number | null } {
   const holdings: SnapshotHolding[] = [];
   let totalValue = 0;
@@ -341,6 +345,7 @@ function computeHoldings(
         : null;
 
       const regPrice = regularPrices?.get(holding.ticker);
+      const priorPreviousClose = priorPreviousCloses?.get(holding.ticker);
 
       // 30D per-holding figures. Anchor = oldest close in this ticker's 30D
       // window. Null when the ticker has no historical data yet (brand-new
@@ -388,6 +393,7 @@ function computeHoldings(
         epsGrowth3Y: fund?.eps_growth_3y ?? null,
         marketCap,
         regularMarketPrice: regPrice?.currentPrice ?? price.currentPrice,
+        ...(priorPreviousClose != null && priorPreviousClose > 0 && { priorPreviousClose }),
         ...dayFields,
       });
 
@@ -995,16 +1001,16 @@ export async function refreshAllSnapshots(): Promise<void> {
   console.log('Fetching 30D historical data...');
   const today = new Date();
   const sessionRange = getCurrentTradingSessionRange(today);
-  if (isOvernight(today)) {
-    rollOvernightPreviousClose(
-      priceMap,
-      quoteTimes,
-      sessionRange.overnightStart.getTime(),
-      staleTickers,
-      cachedUpdatedAt,
-      instrumentTypes,
-    );
-  }
+  const priorPreviousCloses = isOvernight(today)
+    ? rollOvernightPreviousClose(
+        priceMap,
+        quoteTimes,
+        sessionRange.overnightStart.getTime(),
+        staleTickers,
+        cachedUpdatedAt,
+        instrumentTypes,
+      )
+    : undefined;
   const tradingDate = sessionRange.tradingDate;
   const thirtyDayCutoff = getThirtyDayCutoffDate(tradingDate);
   // Look back a few extra days for holdings_history so edits made on the evening
@@ -1133,9 +1139,24 @@ export async function refreshAllSnapshots(): Promise<void> {
   // Get market status
   const marketStatus = getMarketStatus();
 
-  // Batch-read existing snapshots for regular_history_1d_json fallback
+  // Batch-read existing snapshots for regular_history_1d_json fallback and
+  // preserving priorPreviousClose if a ticker hit price_cache mid-overnight.
   const existingSnapshots = await getAllPortfolioSnapshots();
   const existingSnapshotMap = new Map(existingSnapshots.map(s => [s.portfolio_id, s]));
+  if (priorPreviousCloses) {
+    for (const snap of existingSnapshots) {
+      for (const h of snap.holdings_json ?? []) {
+        if (
+          !h.isStatic &&
+          !priorPreviousCloses.has(h.ticker) &&
+          typeof h.priorPreviousClose === 'number' &&
+          h.priorPreviousClose > 0
+        ) {
+          priorPreviousCloses.set(h.ticker, h.priorPreviousClose);
+        }
+      }
+    }
+  }
 
   // Compute regular session boundaries for filtering 1D data
   const regularStart = createETDate(tradingDate, 9, 30).getTime();
@@ -1147,7 +1168,7 @@ export async function refreshAllSnapshots(): Promise<void> {
     const holdings = allHoldingsMap.get(portfolio.id) || [];
 
     const dayEdits = portfolioDayEdits(todaysEdits.get(portfolio.id), holdings, tradeWindow, regularPriceMap, intradayPrices);
-    const { holdings: snapshotHoldings, totalValue, totalGain, totalGainPercent } = computeHoldings(holdings, priceMap, fundamentalsMap, regularPriceMap, yahoo52WeekHighMap, historicalPrices, dayEdits, thirtyDayCutoff);
+    const { holdings: snapshotHoldings, totalValue, totalGain, totalGainPercent } = computeHoldings(holdings, priceMap, fundamentalsMap, regularPriceMap, yahoo52WeekHighMap, historicalPrices, dayEdits, thirtyDayCutoff, priorPreviousCloses);
     const closedToday = computeClosedToday(dayEdits, holdings, priceMap);
     const { dayChange: totalDayChange, dayChangePercent: totalDayChangePercent } = dayTotals(snapshotHoldings, closedToday, (h) => h.value);
 
@@ -1290,16 +1311,16 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
   // 30-day window so their exit flows are priced on exit day).
   const today = new Date();
   const sessionRange = getCurrentTradingSessionRange(today);
-  if (isOvernight(today)) {
-    rollOvernightPreviousClose(
-      priceMap,
-      quoteTimes,
-      sessionRange.overnightStart.getTime(),
-      staleTickers,
-      cachedUpdatedAt,
-      instrumentTypes,
-    );
-  }
+  const singlePriorPreviousCloses = isOvernight(today)
+    ? rollOvernightPreviousClose(
+        priceMap,
+        quoteTimes,
+        sessionRange.overnightStart.getTime(),
+        staleTickers,
+        cachedUpdatedAt,
+        instrumentTypes,
+      )
+    : undefined;
   const singleTradingDate = sessionRange.tradingDate;
   const thirtyDayCutoff = getThirtyDayCutoffDate(singleTradingDate);
   const recentEditsSinceIso = createETDate(shiftDateKey(thirtyDayCutoff, -5), 0, 0).toISOString();
@@ -1410,7 +1431,7 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
 
   // Compute snapshot
   const dayEdits = portfolioDayEdits(todaysRows, holdings, tradeWindow, regularPriceMap, intradayPrices);
-  const { holdings: snapshotHoldings, totalValue, totalGain, totalGainPercent } = computeHoldings(holdings, priceMap, fundamentalsMap, regularPriceMap, yahoo52WeekHighMap, historicalPrices, dayEdits, thirtyDayCutoff);
+  const { holdings: snapshotHoldings, totalValue, totalGain, totalGainPercent } = computeHoldings(holdings, priceMap, fundamentalsMap, regularPriceMap, yahoo52WeekHighMap, historicalPrices, dayEdits, thirtyDayCutoff, singlePriorPreviousCloses);
   const closedToday = computeClosedToday(dayEdits, holdings, priceMap);
   const { dayChange: totalDayChange, dayChangePercent: totalDayChangePercent } = dayTotals(snapshotHoldings, closedToday, (h) => h.value);
 

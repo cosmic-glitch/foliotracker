@@ -270,7 +270,7 @@ test.describe('overnight bar helpers', () => {
       ['ETH-USD', 'Crypto'],
     ]);
 
-    rollOvernightPreviousClose(
+    const priorCloses = rollOvernightPreviousClose(
       priceMap,
       quoteTimes,
       overnightStartMs,
@@ -284,5 +284,12 @@ test.describe('overnight bar helpers', () => {
     expect(priceMap.get('MSFT')).toEqual({ currentPrice: 400, previousClose: 400, changePercent: 0 });
     expect(priceMap.get('BTC-USD')).toEqual({ currentPrice: 95000, previousClose: 92000, changePercent: 3.26 });
     expect(priceMap.get('ETH-USD')).toEqual({ currentPrice: 3500, previousClose: 3400, changePercent: 2.94 });
+
+    // Unrolled prior-session closes are returned only for rolled tickers (for "At Close" during overnight).
+    expect(priorCloses.get('AAPL')).toBe(195);
+    expect(priorCloses.get('MSFT')).toBe(390);
+    expect(priorCloses.has('NVDA')).toBe(false);
+    expect(priorCloses.has('BTC-USD')).toBe(false);
+    expect(priorCloses.has('ETH-USD')).toBe(false);
   });
 });

@@ -1596,6 +1596,12 @@ export const FEATURE_EVENTS = [
   'tab:history',
   'page:history',
   'modal:ticker',
+  // Landing-page controls (portfolio_id null). Logged only when switched on /
+  // expanded / paged back, so each count is a deliberate use.
+  'landing:at-close',
+  'landing:from-ath',
+  'landing:pulse-older',
+  'landing:movers-more',
 ] as const;
 
 export async function logAnalyticsEvent(event: AnalyticsEvent): Promise<void> {

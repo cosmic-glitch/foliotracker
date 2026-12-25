@@ -5,6 +5,8 @@ import {
   usePrefetchOlderPulse,
   type PulsePage,
 } from '../hooks/useMarketPulse';
+import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
+import { logFeatureEvent } from '../hooks/useAnalytics';
 
 // Viewer-local time: "10:30 AM" today, "Wed 1:30 PM" within the past week,
 // "Oct 3 1:30 PM" before that (a bare weekday would be ambiguous once you've
@@ -38,6 +40,7 @@ export function MarketPulse({ latest }: { latest: PulsePage | undefined }) {
   const browsing = trail.length > 0;
   const older = useOlderPulse(browsing ? trail[trail.length - 1] : null);
   const prefetchOlder = usePrefetchOlderPulse();
+  const { loggedInAs } = useLoggedInPortfolio();
 
   // Until the first older page arrives, keep the latest on screen.
   const page = browsing && older.data?.pulse ? older.data : latest;
@@ -81,7 +84,10 @@ export function MarketPulse({ latest }: { latest: PulsePage | undefined }) {
           <div className="ml-auto flex items-center">
             <button
               type="button"
-              onClick={() => setTrail((t) => [...t, pulse.generatedAt])}
+              onClick={() => {
+                logFeatureEvent('landing:pulse-older', undefined, loggedInAs);
+                setTrail((t) => [...t, pulse.generatedAt]);
+              }}
               disabled={!hasOlder || pending}
               aria-label="Older pulse"
               className={navButton}

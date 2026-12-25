@@ -120,7 +120,8 @@ export function useLandingViewAnalytics(loggedInAs: string | null) {
   }, [logView]);
 }
 
-// Feature-usage events (tab switches, History page, ticker modal), so the
+// Feature-usage events (tab switches, History page, ticker modal, landing-page
+// controls), so the
 // Analytics Dashboard's Feature Usage panel can show which non-default views
 // anyone actually opens. Must match FEATURE_EVENTS in api/_lib/db.ts — the
 // server 400s anything else.
@@ -131,7 +132,11 @@ export type FeatureEvent =
   | 'tab:news'
   | 'tab:history'
   | 'page:history'
-  | 'modal:ticker';
+  | 'modal:ticker'
+  | 'landing:at-close'
+  | 'landing:from-ath'
+  | 'landing:pulse-older'
+  | 'landing:movers-more';
 
 // Plain fire-and-forget call (not a hook): fired from click handlers and
 // one-shot mount effects. portfolioId undefined ⇒ landing page.

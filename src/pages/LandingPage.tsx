@@ -14,7 +14,7 @@ import { UserMenu } from '../components/UserMenu';
 import { usePortfolioList, isFullyBlurred, isDemoPortfolio, type Portfolio } from '../hooks/usePortfolioList';
 import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
 import { useMarketPulse } from '../hooks/useMarketPulse';
-import { useLandingViewAnalytics } from '../hooks/useAnalytics';
+import { useLandingViewAnalytics, logFeatureEvent } from '../hooks/useAnalytics';
 import { useCountUp } from '../hooks/usePeakReveal';
 import { useExtendedHours } from '../context/ExtendedHoursContext';
 import { useTimeframe, type Timeframe } from '../context/TimeframeContext';
@@ -419,7 +419,14 @@ export function LandingPage() {
   const moversVisible = movers.length > 0 || isLoading;
   const showSessionSwitch = marketStatus !== 'open';
   const sessionSwitch = showSessionSwitch ? (
-    <SessionSwitch marketStatus={marketStatus} atClose={atClose} onChange={setAtClose} />
+    <SessionSwitch
+      marketStatus={marketStatus}
+      atClose={atClose}
+      onChange={(v) => {
+        if (v && !atClose) logFeatureEvent('landing:at-close', undefined, loggedInAs);
+        setAtClose(v);
+      }}
+    />
   ) : undefined;
 
   const portfolios = useMemo(() => {
@@ -630,7 +637,10 @@ export function LandingPage() {
                       { label: 'From ATH', value: true },
                     ]}
                     value={fromAth}
-                    onChange={setFromAth}
+                    onChange={(v) => {
+                      if (v && !fromAth) logFeatureEvent('landing:from-ath', undefined, loggedInAs);
+                      setFromAth(v);
+                    }}
                   />
                 </div>
               </div>

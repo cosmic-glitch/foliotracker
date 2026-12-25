@@ -610,6 +610,10 @@ const FEATURE_LABELS: Record<string, [string, string]> = {
   'tab:history': ['Changes tab', 'Changes'],
   'page:history': ['History page', 'History'],
   'modal:ticker': ['Ticker detail', 'Ticker'],
+  'landing:at-close': ['At Close (landing)', 'At Close'],
+  'landing:from-ath': ['From ATH (landing)', 'ATH'],
+  'landing:pulse-older': ['Older pulse (landing)', 'Pulse ‹'],
+  'landing:movers-more': ['More movers (landing)', 'Movers+'],
 };
 
 function FeatureUsagePanel({ data }: { data: FeatureUsage }) {

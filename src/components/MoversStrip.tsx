@@ -3,6 +3,8 @@ import { ChartLine, Flame } from 'lucide-react';
 import { formatPrice } from '../utils/formatters';
 import { TickerDetailModal, type TickerDetailSubject } from './TickerDetailModal';
 import { useTickerDetailParam } from '../hooks/useTickerDetailParam';
+import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
+import { logFeatureEvent } from '../hooks/useAnalytics';
 
 // Ticker-level fundamentals carried per mover (mirrors MoverFundamentals in
 // api/portfolios.ts — the two are separate build targets, keep them in sync).
@@ -171,6 +173,7 @@ export function MoversStrip({ movers, isLoading, session, headerAction }: Movers
   // collapse back. Only offered when the server returned more than DISPLAY_COUNT
   // (i.e. there are qualified movers beyond the default rows to reveal).
   const [expanded, setExpanded] = useState(false);
+  const { loggedInAs } = useLoggedInPortfolio();
   const canExpand = movers.length > DISPLAY_COUNT;
   const shown = expanded && canExpand ? movers : movers.slice(0, DISPLAY_COUNT);
 
@@ -377,7 +380,10 @@ export function MoversStrip({ movers, isLoading, session, headerAction }: Movers
                       </span>
                       <button
                         type="button"
-                        onClick={() => setExpanded((e) => !e)}
+                        onClick={() => {
+                          if (!expanded) logFeatureEvent('landing:movers-more', undefined, loggedInAs);
+                          setExpanded((e) => !e);
+                        }}
                         aria-expanded={expanded}
                         aria-label={
                           expanded

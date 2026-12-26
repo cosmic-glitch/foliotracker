@@ -155,7 +155,7 @@ export function MarketPulse({
       </div>
       <div className="-mt-px bg-card border border-border rounded-3xl rounded-tl-none px-4 py-2.5">
         <h2 className="text-sm md:text-[15px] font-semibold text-text-primary">
-          {renderLinkedText(pulse.headline, knownTickers, onOpenTicker)}
+          {pulse.headline}
         </h2>
         {/* Timestamp floats right at the end of the body: it shares the last
             line when there's room, and only drops to its own line when not.

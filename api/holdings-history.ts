@@ -1,11 +1,11 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getPortfolio, authenticateRequest, getShareLinkByToken, isShareLinkValid, getHoldingsHistory, getHoldingsHistoryEntry, deleteHoldingsHistoryEntry, updateHoldingsHistoryEntry, isAllowedViewer, getDailyPrices, getCachedPrices, type DbHoldingsHistory } from './_lib/db.js';
+import { getPortfolio, authenticateRequest, verifySessionToken, extractBearerToken, getShareLinkByToken, isShareLinkValid, getHoldingsHistory, getHoldingsHistoryEntry, deleteHoldingsHistoryEntry, updateHoldingsHistoryEntry, isAllowedViewer, getDailyPrices, getCachedPrices, type DbHoldingsHistory } from './_lib/db.js';
 import { getPortfolioFromRedis, setPortfolioInRedis, type CachedPortfolio } from './_lib/redis.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') {
     res.status(200).end();
@@ -60,15 +60,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     }
 
     // Auth mirrors api/portfolio.ts: anyone who can see dollar values can see
-    // the change log. That means public portfolios (no auth), owner/admin
-    // token or password, invited viewers on selective portfolios, and full-mode
-    // share links. Allocation-only viewers (allocation_only share link, or a
-    // restricted viewer on an allocation_public portfolio) are denied — the
-    // log carries share counts and static values, which are dollar data.
-    // When the owner turned on "show Changes tab only to me", only an
-    // owner/admin token or password gets through — not share links, invited
-    // viewers, or public visitors.
-    const loggedInAs = (req.query.logged_in_as as string)?.toLowerCase();
+    // the change log. Viewer identity comes strictly from a verified Bearer
+    // session token (never an unverified `logged_in_as` query param).
+    const viewerToken = extractBearerToken(req.headers.authorization);
+    const viewerSession = viewerToken ? await verifySessionToken(viewerToken) : null;
+    const verifiedViewerId = viewerSession ? viewerSession.portfolioId.toLowerCase() : null;
+    const viewerMatchesOwner =
+      !!viewerSession && (verifiedViewerId === portfolioId.toLowerCase() || viewerSession.isAdmin);
     let authenticated = false;
     let isOwner = false;
     if (shareToken) {
@@ -82,7 +80,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         return;
       }
       authenticated = true;
-      if (token || password) {
+      if (viewerMatchesOwner) {
+        isOwner = true;
+      } else if (token || password) {
         isOwner = (await authenticateRequest(portfolioId, token, password)).authenticated;
       }
     } else if (token || password) {
@@ -92,6 +92,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         res.status(401).json({ error: 'Invalid password' });
         return;
       }
+      isOwner = true;
+    } else if (viewerMatchesOwner) {
+      authenticated = true;
       isOwner = true;
     }
     if (portfolio.changes_owner_only && !isOwner) {
@@ -103,7 +106,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     if (portfolio.visibility === 'private') {
       restricted = !authenticated;
     } else if (portfolio.visibility === 'selective') {
-      const isViewer = !!loggedInAs && (await isAllowedViewer(portfolioId, loggedInAs));
+      const isViewer = !!verifiedViewerId && (await isAllowedViewer(portfolioId, verifiedViewerId));
       restricted = !authenticated && !isViewer;
     }
     if (restricted) {

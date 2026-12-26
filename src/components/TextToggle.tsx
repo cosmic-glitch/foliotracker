@@ -15,7 +15,7 @@ export function TextToggle<T extends string | boolean>({
   onChange: (value: T) => void;
 }) {
   return (
-    <div role="group" aria-label={label} className="flex items-end gap-3 pb-1 pr-1">
+    <div role="group" aria-label={label} className="flex items-end gap-2.5 sm:gap-3 pb-1 pr-1">
       {options.map((o) => {
         const active = o.value === value;
         return (

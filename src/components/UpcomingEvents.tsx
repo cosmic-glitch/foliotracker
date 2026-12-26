@@ -2,6 +2,7 @@ import { Fragment, useState } from 'react';
 import { CalendarDays } from 'lucide-react';
 import { useUpcomingEvents } from '../hooks/useUpcomingEvents';
 import { formatEventDate } from '../utils/formatters';
+import { canonicalTicker } from '../utils/equivalentTickers';
 
 // How many events the strip shows collapsed (one per row). Kept deliberately
 // tight at 1 so the landing page leads with just the single most imminent event
@@ -63,14 +64,18 @@ function holderLabel(holders: string[] | null): string | null {
 // any redundant 4-digit year ("Q2 2026 earnings" → "Q2 earnings") so rows read
 // uniformly. Falls back to the stored title if there's no ticker or the tail
 // doesn't match (generator drift) — never renders an empty/garbled title.
-function earningsDisplayTitle(e: {
+function earningsDisplayParts(e: {
   title: string;
   tickers: string[];
-}): string {
+}): { ticker: string | null; rest: string } {
   const ticker = e.tickers[0];
-  if (!ticker) return e.title;
+  if (!ticker) return { ticker: null, rest: e.title };
   const tail = e.title.match(/Q\d.*/i)?.[0] ?? 'earnings';
-  return `${ticker} ${tail.replace(/\s+20\d{2}/, '')}`;
+  return { ticker, rest: tail.replace(/\s+20\d{2}/, '') };
+}
+
+function formatOwnAllocation(pct: number): string {
+  return pct >= 10 ? `${Math.round(pct)}%` : `${pct.toFixed(1)}%`;
 }
 
 // "Upcoming" strip below MoversStrip and MarketPulse on the landing page. Same shell
@@ -123,9 +128,16 @@ function earningsDisplayTitle(e: {
 // filler) or on error — it never shows a broken card. While the first load is
 // still in flight it holds its space with a skeleton instead, so it doesn't pop
 // in above the Users card and shove it down once the feed arrives.
-export function UpcomingEvents() {
+export function UpcomingEvents({
+  onOpenTicker,
+  myAllocations,
+}: {
+  onOpenTicker?: (ticker: string) => void;
+  myAllocations?: Record<string, number>;
+} = {}) {
   const { data, isLoading } = useUpcomingEvents();
   const [expanded, setExpanded] = useState(false);
+  const [openDetailId, setOpenDetailId] = useState<string | null>(null);
 
   // No client-side filter. The feed arrives pre-ranked (date → macro-first →
   // breadth, stored in `position` by save-events.ts) and api/events.ts already
@@ -195,26 +207,52 @@ export function UpcomingEvents() {
         <div className="grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1.5">
           {shown.map((e, i) => {
             const isLast = i === shown.length - 1;
-            // Imminent events (≤ 3 days out) show a relative label ("Today",
-            // "Tomorrow", "In 2 days"); further-out events show the absolute
-            // date ("Jun 24"). All dates render in the same color — accent blue
-            // was rejected because it reads as a link next to the genuinely-blue
-            // "more"/"less" toggle.
             const dateLabel = formatEventDate(e.date);
-            // Earnings rows name who owns the stock, inline after the title (macro
-            // rows have no holders → null → title-only). The label is the
-            // lower-priority text: it sits last in the truncating cell, so a tight
-            // mobile row clips the holders before eating into the title.
             const holders =
               e.type === 'earnings' ? holderLabel(e.holders) : null;
-            const titleText =
-              e.type === 'earnings' ? earningsDisplayTitle(e) : e.title;
+            const earningsParts =
+              e.type === 'earnings' ? earningsDisplayParts(e) : null;
+            const canonical =
+              earningsParts?.ticker ? canonicalTicker(earningsParts.ticker) : null;
+            const myPct = canonical ? myAllocations?.[canonical] : undefined;
+            const isDetailOpen = openDetailId === e.id;
+            const hasDetail = Boolean(e.detail?.trim());
+            const detailLine =
+              e.time && e.detail && !e.detail.toLowerCase().includes(e.time.toLowerCase())
+                ? `${e.time} · ${e.detail}`
+                : e.detail;
+
             const title = (
               <>
                 <span className="mr-1.5" aria-hidden>
                   {eventEmoji(e)}
                 </span>
-                {titleText}
+                {earningsParts?.ticker ? (
+                  <>
+                    {onOpenTicker ? (
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          onOpenTicker(canonical!);
+                        }}
+                        className="inline font-semibold text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent"
+                      >
+                        {earningsParts.ticker}
+                      </button>
+                    ) : (
+                      earningsParts.ticker
+                    )}{' '}
+                    {earningsParts.rest}
+                  </>
+                ) : (
+                  e.title
+                )}
+                {myPct != null && myPct > 0 && (
+                  <span className="ml-1.5 inline-block rounded px-1.5 py-0.5 text-[11px] font-medium leading-none bg-accent/10 text-accent align-baseline">
+                    You {formatOwnAllocation(myPct)}
+                  </span>
+                )}
                 {holders && (
                   <span className="ml-2 font-normal text-text-secondary">
                     {holders}
@@ -222,17 +260,43 @@ export function UpcomingEvents() {
                 )}
               </>
             );
+
+            const toggleRowDetail = () => {
+              if (!hasDetail) return;
+              setOpenDetailId((cur) => (cur === e.id ? null : e.id));
+            };
+
             return (
               <Fragment key={e.id}>
-                <span className="font-semibold text-text-primary text-sm md:text-[15px] whitespace-nowrap tabular-nums">
+                <span
+                  onClick={toggleRowDetail}
+                  className={`font-semibold text-text-primary text-sm md:text-[15px] whitespace-nowrap tabular-nums ${
+                    hasDetail ? 'cursor-pointer' : ''
+                  }`}
+                >
                   {dateLabel}
                 </span>
                 {isLast && canExpand ? (
-                  // Last row shares its track with the expand/collapse link at
-                  // the bottom-right (no separate toggle line); the title
-                  // truncates a little earlier to make room for the blue link.
                   <span className="flex items-baseline justify-between gap-2 min-w-0">
-                    <span className="truncate min-w-0 text-sm md:text-[15px] text-text-primary">
+                    <span
+                      onClick={toggleRowDetail}
+                      role={hasDetail ? 'button' : undefined}
+                      tabIndex={hasDetail ? 0 : undefined}
+                      onKeyDown={
+                        hasDetail
+                          ? (ev) => {
+                              if (ev.key === 'Enter' || ev.key === ' ') {
+                                ev.preventDefault();
+                                toggleRowDetail();
+                              }
+                            }
+                          : undefined
+                      }
+                      aria-expanded={hasDetail ? isDetailOpen : undefined}
+                      className={`truncate min-w-0 text-sm md:text-[15px] text-text-primary ${
+                        hasDetail ? 'cursor-pointer hover:text-text-primary/85' : ''
+                      }`}
+                    >
                       {title}
                     </span>
                     <button
@@ -252,9 +316,32 @@ export function UpcomingEvents() {
                     </button>
                   </span>
                 ) : (
-                  <span className="truncate min-w-0 text-sm md:text-[15px] text-text-primary">
+                  <span
+                    onClick={toggleRowDetail}
+                    role={hasDetail ? 'button' : undefined}
+                    tabIndex={hasDetail ? 0 : undefined}
+                    onKeyDown={
+                      hasDetail
+                        ? (ev) => {
+                            if (ev.key === 'Enter' || ev.key === ' ') {
+                              ev.preventDefault();
+                              toggleRowDetail();
+                            }
+                          }
+                        : undefined
+                    }
+                    aria-expanded={hasDetail ? isDetailOpen : undefined}
+                    className={`truncate min-w-0 text-sm md:text-[15px] text-text-primary ${
+                      hasDetail ? 'cursor-pointer hover:text-text-primary/85' : ''
+                    }`}
+                  >
                     {title}
                   </span>
+                )}
+                {isDetailOpen && detailLine && (
+                  <p className="col-span-2 -mt-0.5 mb-0.5 text-xs leading-snug text-text-secondary">
+                    {detailLine}
+                  </p>
                 )}
               </Fragment>
             );

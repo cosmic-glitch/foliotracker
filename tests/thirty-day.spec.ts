@@ -3,6 +3,7 @@ import {
   collectRemovedWindowTickers,
   computeActual30DHistory,
   computeThirtyDayMetrics,
+  computeOneWeekMetrics,
   getThirtyDayCutoffDate,
   needsHistoricalRefresh,
   type ComputeActual30DInput,
@@ -877,5 +878,50 @@ test.describe('Actual-history flow-adjusted 30D performance', () => {
       expect(client.windowStart).toBe(server.windowStart);
       expect(liveCum! * 100).toBeCloseTo(server.changePercent!, 9);
     }
+  });
+
+  test('computeOneWeekMetrics and holdingChanges7d slice flow-adjusted trailing 7d cleanly', () => {
+    // Anchor on 2026-11-20 (≤ 2026-11-30 - 7d = 2026-11-23). Earlier gains
+    // (Nov 02 → Nov 20) are excluded; mid-week deposit on Nov 25 is stripped.
+    const { points, holdingChanges, holdingChanges7d } = computeActual30DHistory(
+      makeInput({
+        dailyValues: [
+          dailyRow('2026-11-02', [dvHolding('AAA', 100, 100)]), // $10,000
+          dailyRow('2026-11-20', [dvHolding('AAA', 100, 120)]), // $12,000 (+20% before 1W)
+          dailyRow('2026-11-25', [dvHolding('AAA', 100, 126), dvHolding('BBB', 100, 100)]), // +5% on AAA, +$10k BBB post-close
+          dailyRow('2026-11-27', [dvHolding('AAA', 100, 126), dvHolding('BBB', 100, 105)]), // +$500 on BBB
+        ],
+        recentEdits: [
+          editRow('BBB', createETDate('2026-11-25', 17, 0).toISOString(), {
+            change_type: 'added',
+            shares: 100,
+            prev_shares: 0,
+          }),
+        ],
+        tradingDate: '2026-11-30',
+        dbHoldings: [dbHolding('AAA', 100), dbHolding('BBB', 100)],
+        snapshotHoldings: [
+          snapHolding('AAA', 100, 130, { previousClose: 126 }), // +$400 today
+          snapHolding('BBB', 100, 105, { previousClose: 105 }), // $0 today
+        ],
+        currentTotalValue: 23500,
+        currentPrices: new Map([
+          ['AAA', { currentPrice: 130, previousClose: 126 }],
+          ['BBB', { currentPrice: 105, previousClose: 105 }],
+        ]),
+      }),
+    );
+
+    const w1 = computeOneWeekMetrics(points, 23500);
+    expect(w1.windowStart).toBe('2026-11-20');
+    // Nov 20 ($12,000) → Nov 30 ($23,500) minus $10,000 deposit = +$1,500 P&L
+    expect(w1.change).toBeCloseTo(1500, 6);
+    // Step TWRs since Nov 20: (12600/12000) * (23100/22600) * (23500/23100) - 1
+    const expectedTwr = ((12600 / 12000) * (23100 / 22600) * (23500 / 23100) - 1) * 100;
+    expect(w1.changePercent).toBeCloseTo(expectedTwr, 6);
+    // Per-holding 7d vs 30d gains: AAA made $2,000 before Nov 20 + $1,000 since; BBB made $500 since.
+    expect(holdingChanges.get('AAA')).toBeCloseTo(3000, 6);
+    expect(holdingChanges7d.get('AAA')).toBeCloseTo(1000, 6);
+    expect(holdingChanges7d.get('BBB')).toBeCloseTo(500, 6);
   });
 });

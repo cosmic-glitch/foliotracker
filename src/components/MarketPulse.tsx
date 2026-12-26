@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Activity, ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   useOlderPulse,
@@ -7,6 +7,45 @@ import {
 } from '../hooks/useMarketPulse';
 import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
 import { logFeatureEvent } from '../hooks/useAnalytics';
+
+// Link uppercase ticker tokens that exist in the group's tracked catalog
+// straight to TickerDetailModal. Only all-caps 2–5 letter tokens matching a
+// held ticker are linked, so normal prose ("app", "meta", "US", "AI") is
+// never falsely turned into a link.
+const TICKER_TOKEN_RE = /\b([A-Z]{2,5})\b/g;
+
+function renderLinkedText(
+  text: string,
+  knownTickers?: ReadonlySet<string>,
+  onOpenTicker?: (ticker: string) => void,
+): ReactNode {
+  if (!knownTickers || knownTickers.size === 0 || !onOpenTicker) return text;
+  const parts: ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  TICKER_TOKEN_RE.lastIndex = 0;
+  while ((match = TICKER_TOKEN_RE.exec(text)) !== null) {
+    const token = match[1];
+    if (!knownTickers.has(token)) continue;
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    parts.push(
+      <button
+        key={`${match.index}-${token}`}
+        type="button"
+        onClick={() => onOpenTicker(token)}
+        className="inline font-semibold text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent"
+      >
+        {token}
+      </button>,
+    );
+    lastIndex = match.index + token.length;
+  }
+  if (parts.length === 0) return text;
+  if (lastIndex < text.length) parts.push(text.slice(lastIndex));
+  return parts.map((p, i) => <Fragment key={i}>{p}</Fragment>);
+}
 
 // Viewer-local time: "10:30 AM" today, "Wed 1:30 PM" within the past week,
 // "Oct 3 1:30 PM" before that (a bare weekday would be ambiguous once you've
@@ -35,7 +74,15 @@ function formatPulseTime(iso: string): string {
 // older than its last entry. While browsing, the 5-minute refetch of the latest
 // doesn't move you; "Latest" gains a dot when a newer pulse has landed. Not
 // persisted — a reload starts at the latest.
-export function MarketPulse({ latest }: { latest: PulsePage | undefined }) {
+export function MarketPulse({
+  latest,
+  knownTickers,
+  onOpenTicker,
+}: {
+  latest: PulsePage | undefined;
+  knownTickers?: ReadonlySet<string>;
+  onOpenTicker?: (ticker: string) => void;
+}) {
   const [trail, setTrail] = useState<string[]>([]);
   const browsing = trail.length > 0;
   const older = useOlderPulse(browsing ? trail[trail.length - 1] : null);
@@ -107,7 +154,9 @@ export function MarketPulse({ latest }: { latest: PulsePage | undefined }) {
         )}
       </div>
       <div className="-mt-px bg-card border border-border rounded-3xl rounded-tl-none px-4 py-2.5">
-        <h2 className="text-sm md:text-[15px] font-semibold text-text-primary">{pulse.headline}</h2>
+        <h2 className="text-sm md:text-[15px] font-semibold text-text-primary">
+          {renderLinkedText(pulse.headline, knownTickers, onOpenTicker)}
+        </h2>
         {/* Timestamp floats right at the end of the body: it shares the last
             line when there's room, and only drops to its own line when not.
             flow-root contains the float so the card's padding wraps it. While
@@ -118,7 +167,7 @@ export function MarketPulse({ latest }: { latest: PulsePage | undefined }) {
             browsing ? 'md:min-h-[4.125em]' : ''
           }`}
         >
-          {pulse.body}
+          {renderLinkedText(pulse.body, knownTickers, onOpenTicker)}
           <span className="float-right ml-3 mt-0.5 md:mt-1 text-xs tabular-nums whitespace-nowrap">
             {formatPulseTime(pulse.generatedAt)}
           </span>

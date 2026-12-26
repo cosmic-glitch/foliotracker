@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { getLoginAuthHeaders } from './useLoggedInPortfolio';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -50,10 +51,12 @@ async function fetchHoldingsHistory(
   const url = new URL(`${API_BASE_URL}/api/holdings-history`, window.location.origin);
   url.searchParams.set('id', portfolioId);
   if (token) url.searchParams.set('token', token);
-  if (loggedInAs) url.searchParams.set('logged_in_as', loggedInAs);
   if (shareToken) url.searchParams.set('share_token', shareToken);
 
-  const res = await fetch(url.toString(), { cache: 'no-store' });
+  const res = await fetch(url.toString(), {
+    cache: 'no-store',
+    headers: loggedInAs ? getLoginAuthHeaders() : undefined,
+  });
   if (res.status === 403 || res.status === 401) {
     // Not authorized for history (allocation-only viewer) — treat as empty
     return [];

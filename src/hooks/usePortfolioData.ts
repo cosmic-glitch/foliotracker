@@ -5,6 +5,7 @@ import { getPollIntervalMs, isLiveMarketSession } from '../lib/market-hours';
 import { useExtendedHours } from '../context/ExtendedHoursContext';
 import { useTimeframe, type Timeframe } from '../context/TimeframeContext';
 import { computeThirtyDayMetrics } from '../utils/thirtyDay';
+import { getLoginAuthHeaders } from './useLoggedInPortfolio';
 
 export type ChartView = '1D' | '30D';
 
@@ -133,10 +134,12 @@ async function fetchPortfolioApi(
   const url = new URL(`${API_BASE_URL}/api/portfolio`, window.location.origin);
   url.searchParams.set('id', portfolioId);
   if (token) url.searchParams.set('token', token);
-  if (loggedInAs) url.searchParams.set('logged_in_as', loggedInAs);
   if (shareToken) url.searchParams.set('share_token', shareToken);
 
-  const response = await fetch(url.toString(), { cache: 'no-store' });
+  const response = await fetch(url.toString(), {
+    cache: 'no-store',
+    headers: loggedInAs ? getLoginAuthHeaders() : undefined,
+  });
   if (response.status === 404) return null;
   if (response.status === 401) throw new Error('Invalid password');
   if (!response.ok) throw new Error('Failed to fetch portfolio');
@@ -154,9 +157,11 @@ async function fetchHistoryApi(
   url.searchParams.set('id', portfolioId);
   url.searchParams.set('days', days.toString());
   if (token) url.searchParams.set('token', token);
-  if (loggedInAs) url.searchParams.set('logged_in_as', loggedInAs);
   if (shareToken) url.searchParams.set('share_token', shareToken);
-  const response = await fetch(url.toString(), { cache: 'no-store' });
+  const response = await fetch(url.toString(), {
+    cache: 'no-store',
+    headers: loggedInAs ? getLoginAuthHeaders() : undefined,
+  });
   if (response.status === 401) throw new Error('Invalid password');
   if (!response.ok) throw new Error('Failed to fetch history');
   return response.json();
@@ -172,9 +177,11 @@ async function fetchIntradayApi(
   url.searchParams.set('id', portfolioId);
   url.searchParams.set('interval', '1m');
   if (token) url.searchParams.set('token', token);
-  if (loggedInAs) url.searchParams.set('logged_in_as', loggedInAs);
   if (shareToken) url.searchParams.set('share_token', shareToken);
-  const response = await fetch(url.toString(), { cache: 'no-store' });
+  const response = await fetch(url.toString(), {
+    cache: 'no-store',
+    headers: loggedInAs ? getLoginAuthHeaders() : undefined,
+  });
   if (response.status === 401) throw new Error('Invalid password');
   if (!response.ok) throw new Error('Failed to fetch intraday data');
   return response.json();

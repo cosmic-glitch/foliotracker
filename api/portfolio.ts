@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getPortfolio, authenticateRequest, getPortfolioViewers, getPortfolioSnapshot, getCachedPrices, getShareLinkByToken, isShareLinkValid, type Visibility, type ShareLinkMode } from './_lib/db.js';
+import { getPortfolio, authenticateRequest, verifySessionToken, extractBearerToken, getPortfolioViewers, getPortfolioSnapshot, getCachedPrices, getShareLinkByToken, isShareLinkValid, type Visibility, type ShareLinkMode } from './_lib/db.js';
 import { stripPortfolioForAllocationOnly } from './_lib/anonymize.js';
 import type { ClosedTodayLine } from './_lib/day-flows.js';
 import { getMarketStatus } from './_lib/cache.js';
@@ -86,7 +86,7 @@ export default async function handler(
   // Set CORS headers
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') {
     res.status(200).end();
@@ -130,11 +130,13 @@ export default async function handler(
       return;
     }
 
-    // Handle visibility-based authentication
+    // Handle visibility-based authentication. Viewer identity for selective
+    // portfolios comes strictly from a verified Bearer session token (never an
+    // unverified `logged_in_as` query param).
     const token = req.query.token as string;
     const password = req.query.password as string;
     const shareToken = req.query.share_token as string;
-    const loggedInAs = (req.query.logged_in_as as string)?.toLowerCase();
+    const viewerToken = extractBearerToken(req.headers.authorization);
 
     // The auth check and the data reads below are independent, so they run
     // concurrently: back to back they cost a round trip each on a cold cache.
@@ -145,6 +147,13 @@ export default async function handler(
       // "show only to me" tab switches let through. Share links never count.
       let isOwner = false;
 
+      const viewerSession = viewerToken
+        ? await timed('verifySessionToken', () => verifySessionToken(viewerToken))
+        : null;
+      const verifiedViewerId = viewerSession ? viewerSession.portfolioId.toLowerCase() : null;
+      const viewerMatchesOwner =
+        !!viewerSession && (verifiedViewerId === portfolioId.toLowerCase() || viewerSession.isAdmin);
+
       // Share token: if present, validate and short-circuit visibility checks.
       if (shareToken) {
         const link = await timed('getShareLinkByToken', () => getShareLinkByToken(shareToken));
@@ -154,15 +163,20 @@ export default async function handler(
         authResult = { authenticated: true, isAdmin: false };
         shareLinkMode = link.mode;
         // An owner opening their own share link still sends their token.
-        if (token || password) {
+        if (viewerMatchesOwner) {
+          isOwner = true;
+        } else if (token || password) {
           isOwner = (await timed('authenticateRequest', () => authenticateRequest(portfolioId, token, password))).authenticated;
         }
       } else if (token || password) {
         authResult = await timed('authenticateRequest', () => authenticateRequest(portfolioId, token, password));
         if (!authResult.authenticated) return { error: 'Invalid password' } as const;
         isOwner = true;
+      } else if (viewerMatchesOwner) {
+        authResult = { authenticated: true, isAdmin: viewerSession!.isAdmin };
+        isOwner = true;
       }
-      return { authResult, shareLinkMode, isOwner };
+      return { authResult, shareLinkMode, isOwner, verifiedViewerId };
     })();
 
     // Read from Redis first, fall back to DB
@@ -185,7 +199,7 @@ export default async function handler(
       res.status(401).json({ error: auth.error });
       return;
     }
-    const { authResult, shareLinkMode, isOwner } = auth;
+    const { authResult, shareLinkMode, isOwner, verifiedViewerId } = auth;
     const hideGains = !!portfolio.gains_owner_only && !isOwner;
     const changesHidden = !!portfolio.changes_owner_only && !isOwner;
 
@@ -195,7 +209,7 @@ export default async function handler(
     if (portfolio.visibility === 'private') {
       restricted = !authResult.authenticated;
     } else if (portfolio.visibility === 'selective') {
-      const isViewer = !!loggedInAs && !!viewers?.includes(loggedInAs);
+      const isViewer = !!verifiedViewerId && !!viewers?.includes(verifiedViewerId);
       restricted = !authResult.authenticated && !isViewer;
     }
     // `?? true` tolerates Redis blobs cached before migration 010 added the field.
@@ -276,7 +290,7 @@ export default async function handler(
       benchmark,
       isPrivate: portfolio.visibility === 'private',
       visibility: portfolio.visibility,
-      viewers,
+      viewers: isOwner ? viewers : undefined,
       staleTickers: snapshot.stale_tickers ?? [],
       lastError: snapshot.last_error,
       lastErrorAt: snapshot.last_error_at,

@@ -10,16 +10,27 @@ import { SessionSwitch } from '../components/SessionSwitch';
 import { TextToggle } from '../components/TextToggle';
 import { UpcomingEvents } from '../components/UpcomingEvents';
 import { MarketPulse } from '../components/MarketPulse';
+import { TickerDetailModal, type TickerDetailSubject } from '../components/TickerDetailModal';
 import { UserMenu } from '../components/UserMenu';
-import { usePortfolioList, isFullyBlurred, isDemoPortfolio, type Portfolio } from '../hooks/usePortfolioList';
+import {
+  usePortfolioList,
+  isFullyBlurred,
+  isDemoPortfolio,
+  type Portfolio,
+  type PortfolioDriver,
+  type LandingBenchmark,
+  type TickerCatalogEntry,
+} from '../hooks/usePortfolioList';
 import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
 import { useMarketPulse } from '../hooks/useMarketPulse';
 import { useLandingViewAnalytics, logFeatureEvent } from '../hooks/useAnalytics';
 import { useCountUp } from '../hooks/usePeakReveal';
+import { useTickerDetailParam } from '../hooks/useTickerDetailParam';
 import { useExtendedHours } from '../context/ExtendedHoursContext';
-import { useTimeframe, type Timeframe } from '../context/TimeframeContext';
+import { useTimeframe } from '../context/TimeframeContext';
 import { Footer } from '../components/Footer';
 import { loginToPortfolio } from '../lib/auth';
+import { canonicalTicker } from '../utils/equivalentTickers';
 import { formatCurrency } from '../utils/formatters';
 
 // Compact signed dollar change for a leaderboard row — thousands with no
@@ -34,20 +45,22 @@ function formatCompactChange(value: number): string {
   return `${sign}$${Math.round(abs)}`;
 }
 
-// What the rows measure: the global 1D/30D timeframe, or this page's own From
-// ATH switch (cash flows excluded — api/_lib/ath.ts), which overrides it.
-type RowView = Timeframe | 'ath';
+// What the Users leaderboard measures: inline 1D / 1W / 30D / ATH switcher
+// on the Users tab row (1D and 30D stay in sync with TimeframeContext; 1W and
+// ATH are landing-local).
+type RowView = '1d' | '1w' | '30d' | 'ath';
 
-// The day-change % a row actually displays, honoring the extended-hours basis
-// and the active 1D/30D timeframe. Factored out so the "Top today" leader calc
-// and the per-row render below read from one source and can't drift apart.
-// Returns null when the active timeframe has no figure yet (e.g. a brand-new
-// portfolio in 30D mode) so callers can render "—" / skip it as the leader.
 function getDisplayChangePercent(
   p: Portfolio,
   showExtendedHours: boolean,
   timeframe: RowView,
 ): number | null {
+  if (timeframe === '1w') {
+    const pct = showExtendedHours
+      ? p.oneWeekChangePercent
+      : p.regularOneWeekChangePercent ?? p.oneWeekChangePercent;
+    return pct ?? null;
+  }
   if (timeframe === '30d') {
     return showExtendedHours
       ? p.thirtyDayChangePercent
@@ -62,8 +75,7 @@ function getDisplayChangePercent(
   // 1D: a funds-only portfolio whose NAV hasn't repriced today has an unknown
   // day move (the stale-NAV reset zeroed it). Return null — not a flat 0% —
   // so the row renders "—" and is skipped from the "Top today" leader, rather
-  // than falsely winning on a red day. (30D above is unaffected: a multi-week
-  // move stays knowable even when today's NAV is a day stale.)
+  // than falsely winning on a red day.
   const unknown = showExtendedHours
     ? p.dayChangeUnknown
     : (p.regularDayChangeUnknown ?? p.dayChangeUnknown);
@@ -71,6 +83,49 @@ function getDisplayChangePercent(
   return showExtendedHours
     ? (p.dayChangePercent ?? 0)
     : (p.regularDayChangePercent ?? p.dayChangePercent ?? 0);
+}
+
+function getBenchmarkChangePercent(
+  b: LandingBenchmark,
+  showExtendedHours: boolean,
+  timeframe: RowView,
+): number | null {
+  if (timeframe === '1w') {
+    return (showExtendedHours ? b.oneWeekChangePercent : b.regularOneWeekChangePercent ?? b.oneWeekChangePercent) ?? null;
+  }
+  if (timeframe === '30d') {
+    return (showExtendedHours ? b.thirtyDayChangePercent : b.regularThirtyDayChangePercent ?? b.thirtyDayChangePercent) ?? null;
+  }
+  if (timeframe === 'ath') {
+    return (showExtendedHours ? b.athChangePercent : b.regularAthChangePercent ?? b.athChangePercent) ?? null;
+  }
+  return (showExtendedHours ? b.dayChangePercent : b.regularDayChangePercent ?? b.dayChangePercent) ?? null;
+}
+
+function getOwnerDrivers(
+  p: Portfolio,
+  showExtendedHours: boolean,
+  timeframe: RowView,
+): PortfolioDriver[] {
+  const td = p.topDrivers;
+  if (!td) return [];
+  if (timeframe === '1d') return showExtendedHours ? td.day : td.regularDay;
+  if (timeframe === '1w') return showExtendedHours ? td.oneWeek : td.regularOneWeek;
+  if (timeframe === '30d') return showExtendedHours ? td.thirtyDay : td.regularThirtyDay;
+  return [];
+}
+
+function catalogEntryToDetailSubject(entry: TickerCatalogEntry): TickerDetailSubject {
+  return {
+    ticker: entry.ticker,
+    name: entry.name,
+    instrumentType: entry.instrumentType,
+    currentPrice: entry.price,
+    previousClose: entry.previousClose,
+    regularMarketPrice: entry.regularPrice,
+    extendedPrice: entry.extendedPrice,
+    ...entry.fundamentals,
+  };
 }
 
 // The dollar total a row displays, honoring the extended-hours basis. Shown as
@@ -81,17 +136,18 @@ function getDisplayValue(p: Portfolio, showExtendedHours: boolean): number {
     : (p.regularTotalValue ?? p.totalValue ?? 0);
 }
 
-// The dollar move a row displays — the $ counterpart to getDisplayChangePercent,
-// rendered beside the % so the row reads "$21.68M  -$612k (-2.34%)". Honors the
-// extended-hours basis and active timeframe. Returns null when the active
-// timeframe has no figure (brand-new portfolio in 30D, unknown stale-NAV move in
-// 1D) or when the viewer is allocation-only restricted (the server anonymizes
-// the $ fields, leaving only the %) — callers then show just the % or "—".
+// The dollar move a row displays — the $ counterpart to getDisplayChangePercent.
 function getDisplayDayChange(
   p: Portfolio,
   showExtendedHours: boolean,
   timeframe: RowView,
 ): number | null {
+  if (timeframe === '1w') {
+    const change = showExtendedHours
+      ? p.oneWeekChange
+      : p.regularOneWeekChange ?? p.oneWeekChange;
+    return change ?? null;
+  }
   if (timeframe === '30d') {
     return showExtendedHours
       ? p.thirtyDayChange
@@ -161,6 +217,46 @@ interface PortfolioListRowProps {
   // for the leaders — the podium icon + top position already say "placed"; a
   // third cue for the same fact is redundant.
   rankedCount: number;
+  // Signed-in owner's top P&L drivers for the active horizon (empty for every
+  // other row). Tapping a chip opens TickerDetailModal without leaving /.
+  drivers?: PortfolioDriver[];
+  onOpenTicker?: (ticker: string) => void;
+}
+
+function BenchmarkListRow({
+  benchmark,
+  pct,
+}: {
+  benchmark: LandingBenchmark;
+  pct: number;
+}) {
+  const pctColor = pct >= 0 ? 'text-positive' : 'text-negative';
+  return (
+    // Mirrors PortfolioListRow's 4-column `justify-between` geometry (w-22 /
+    // w-28 / w-16 / w-4) so the % figure aligns on the exact same vertical rail
+    // at every viewport width. The label overflows rightward into the empty
+    // dollar slot, just as long handles do on PortfolioListRow.
+    <div
+      className="flex items-center justify-between pl-3 pr-4 py-1.5 bg-accent/[0.06]"
+      aria-label={`${benchmark.label} benchmark ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`}
+    >
+      <span className="flex w-22 shrink-0 items-center gap-1.5">
+        <span className="text-xs font-semibold uppercase tracking-wide text-text-secondary whitespace-nowrap">
+          {benchmark.label}
+        </span>
+        <span className="px-1.5 py-[1px] rounded text-[10px] font-medium border border-border text-text-secondary whitespace-nowrap">
+          benchmark
+        </span>
+      </span>
+      <div className="w-28 shrink-0" aria-hidden />
+      <div className="w-16 shrink-0 text-right leading-tight">
+        <span className={`text-sm font-semibold leading-tight whitespace-nowrap tabular-nums ${pctColor}`}>
+          {pct >= 0 ? '+' : ''}{pct.toFixed(2)}%
+        </span>
+      </div>
+      <span className="w-4 shrink-0" aria-hidden />
+    </div>
+  );
 }
 
 function PortfolioListRow({
@@ -172,6 +268,8 @@ function PortfolioListRow({
   restrictedAllocOnly,
   rank,
   rankedCount,
+  drivers,
+  onOpenTicker,
 }: PortfolioListRowProps) {
   // Count the dollar total up to its fresh figure when prices refetch (focus /
   // visibility / poll). Standalone useCountUp — NOT usePeakReveal: the row is a
@@ -203,21 +301,15 @@ function PortfolioListRow({
     ? 'text-positive'
     : 'text-negative';
 
+  const showDrivers =
+    !shouldBlurValues && !restrictedAllocOnly && !!drivers && drivers.length > 0 && !!onOpenTicker;
+
   return (
     // One row, the whole thing a tap target (the per-row "View" button is gone,
-    // replaced by a trailing chevron). No per-row wash and no own-row accent —
-    // every row reads the same; the top 3 are marked by a podium medal badge
-    // beside the name.
-    //
-    // Layout: four fixed-width columns (name / dollar / % / chevron) spread with
-    // `justify-between`. With four children that splits ALL the row's free space
-    // into THREE EQUAL gaps — name pinned flush-left, chevron flush-right, and
-    // the dollar + % columns equidistant between them. The gaps flex with the
-    // card width (wider device → wider but still-equal gaps), so the desktop no
-    // longer shows a tight name→$ gap next to huge $→% / %→chevron gaps. Every
-    // row has identical box widths, so the computed gaps are identical row-to-row
-    // and the right-aligned $/% columns stay perfectly columnar. (No `gap-*` and
-    // no `ml-auto` — either would reintroduce a fixed/uneven gap.)
+    // replaced by a trailing chevron). For the signed-in owner's own row, an
+    // optional compact `Drivers:` sub-row sits beneath the link so tapping a
+    // ticker chip opens TickerDetailModal without leaving /.
+    <div className={showDrivers ? 'bg-accent/[0.04]' : undefined}>
     <Link
       to={`/${portfolio.id}`}
       aria-label={`View ${portfolio.id.toUpperCase()} portfolio`}
@@ -332,6 +424,25 @@ function PortfolioListRow({
           the password prompt — the same destination the old "View" had. */}
       <ChevronRight className="w-4 h-4 shrink-0 text-text-secondary/60" aria-hidden />
     </Link>
+    {showDrivers && (
+      <div className="px-3 pb-2 -mt-0.5 flex items-center gap-1.5 flex-wrap">
+        <span className="text-[11px] text-text-secondary">Drivers:</span>
+        {drivers.map((d) => (
+          <button
+            key={d.ticker}
+            type="button"
+            onClick={() => onOpenTicker(d.ticker)}
+            className="px-1.5 py-[1px] rounded-md text-[11px] font-medium tabular-nums border border-border bg-background hover:bg-card-hover transition-colors"
+          >
+            <span className="text-accent">{d.ticker}</span>
+            <span className={`ml-1 ${d.change >= 0 ? 'text-positive' : 'text-negative'}`}>
+              {formatCompactChange(d.change)}
+            </span>
+          </button>
+        ))}
+      </div>
+    )}
+    </div>
   );
 }
 
@@ -356,13 +467,36 @@ export function LandingPage() {
   const [showSignIn, setShowSignIn] = useState(false);
   const [showPermissions, setShowPermissions] = useState(false);
   const [showShare, setShowShare] = useState(false);
-  // Which timeframe drives the change column (1D vs 30D). Toggled from
-  // UserMenu's "30-Day View" row; persisted by TimeframeContext.
-  const { timeframe: globalTimeframe } = useTimeframe();
-  // Landing-only From ATH link on the Users tab row; page-local like the
-  // At Close switch, so every load starts on the global timeframe.
-  const [fromAth, setFromAth] = useState(false);
-  const timeframe: RowView = fromAth ? 'ath' : globalTimeframe;
+  // Multi-horizon switcher on the Users tab row (1D · 1W · 30D · ATH).
+  // 1D and 30D stay synced with TimeframeContext (UserMenu's 30-Day View); 1W
+  // and ATH are landing-local overrides cleared on global timeframe change or
+  // returning to the app.
+  const { timeframe: globalTimeframe, setTimeframe: setGlobalTimeframe } = useTimeframe();
+  const [localView, setLocalView] = useState<'1w' | 'ath' | null>(null);
+  const [globalSeen, setGlobalSeen] = useState(globalTimeframe);
+  if (globalSeen !== globalTimeframe) {
+    setGlobalSeen(globalTimeframe);
+    setLocalView(null);
+  }
+  const timeframe: RowView = localView ?? (globalTimeframe === '30d' ? '30d' : '1d');
+  const handleSelectRowView = (next: RowView) => {
+    if (next === 'ath' && timeframe !== 'ath') {
+      logFeatureEvent('landing:from-ath', undefined, loggedInAs);
+    }
+    if (next === '1d') {
+      setLocalView(null);
+      setGlobalTimeframe('day');
+    } else if (next === '30d') {
+      setLocalView(null);
+      setGlobalTimeframe('30d');
+    } else {
+      setLocalView(next);
+    }
+  };
+
+  // Shared URL-backed TickerDetailModal (?t=TICKER) serving MoversStrip,
+  // MarketPulse, UpcomingEvents, and Personal Drivers from one instance.
+  const { openTicker, openDetail, closeDetail } = useTickerDetailParam();
 
   // Shared list query (same key + fetcher the compare page uses, so the two
   // pages can't poison each other's cache with divergent shapes).
@@ -371,19 +505,27 @@ export function LandingPage() {
   // Returning to the app (iOS home-screen app resumed, tab refocused) refetches
   // what changes while it's backgrounded — React Query's interval pauses while
   // hidden, so without this the pulse stayed stale until a kill and relaunch.
+  // Only `visibilitychange` resets `localView` (matching TimeframeContext) so
+  // clicking back from another desktop window (`focus`) doesn't kick the user
+  // off 1W/ATH mid-reading.
   useEffect(() => {
-    const handleTabVisible = () => {
+    const refetchLanding = () => {
       if (document.visibilityState !== 'visible') return;
       void refetchPortfolios();
       void refetchPulse();
     };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      setLocalView(null);
+      refetchLanding();
+    };
 
-    window.addEventListener('focus', handleTabVisible);
-    document.addEventListener('visibilitychange', handleTabVisible);
+    window.addEventListener('focus', refetchLanding);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      window.removeEventListener('focus', handleTabVisible);
-      document.removeEventListener('visibilitychange', handleTabVisible);
+      window.removeEventListener('focus', refetchLanding);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [refetchPortfolios, refetchPulse]);
 
@@ -490,6 +632,87 @@ export function LandingPage() {
   // when at least two rows qualify — a leaderboard of one isn't a leaderboard.
   const rankedCount = Object.keys(rankById).length;
 
+  // Interleave benchmark par-lines (e.g. S&P 500) into the ranked slice of
+  // `portfolios` strictly by % desc, without affecting portfolio ranks/medals.
+  const landingBenchmarks = data?.benchmarks;
+  const tickerCatalog = data?.tickerCatalog;
+
+  const boardItems = useMemo(() => {
+    const activeBenchmarks = (landingBenchmarks ?? [])
+      .map((benchmark) => ({
+        benchmark,
+        pct: getBenchmarkChangePercent(benchmark, showExtendedHours, timeframe),
+      }))
+      .filter((b): b is { benchmark: LandingBenchmark; pct: number } => b.pct !== null)
+      .sort((a, b) => b.pct - a.pct);
+
+    type BoardItem =
+      | { kind: 'portfolio'; portfolio: Portfolio }
+      | { kind: 'benchmark'; benchmark: LandingBenchmark; pct: number };
+
+    const items: BoardItem[] = [];
+    let bIdx = 0;
+    for (const portfolio of portfolios) {
+      const metric = getRankMetric(portfolio, showExtendedHours, timeframe);
+      // Place any benchmarks beating this row (or all remaining benchmarks
+      // before unranked/demo rows) ahead of it.
+      while (
+        bIdx < activeBenchmarks.length &&
+        (metric === null || activeBenchmarks[bIdx].pct > metric)
+      ) {
+        items.push({ kind: 'benchmark', ...activeBenchmarks[bIdx] });
+        bIdx++;
+      }
+      items.push({ kind: 'portfolio', portfolio });
+    }
+    while (bIdx < activeBenchmarks.length) {
+      items.push({ kind: 'benchmark', ...activeBenchmarks[bIdx] });
+      bIdx++;
+    }
+    return items;
+  }, [portfolios, landingBenchmarks, showExtendedHours, timeframe]);
+
+  // Known tickers for Pulse inline linking + signed-in user's own allocations
+  // for Upcoming earnings "You X%" chips, both derived from `tickerCatalog`.
+  const knownTickers = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of Object.keys(tickerCatalog ?? {})) set.add(t);
+    for (const m of movers) set.add(m.ticker);
+    return set;
+  }, [tickerCatalog, movers]);
+
+  const myAllocations = useMemo(() => {
+    if (!loggedInAs || !tickerCatalog) return undefined;
+    const me = loggedInAs.toLowerCase();
+    const out: Record<string, number> = {};
+    for (const [ticker, entry] of Object.entries(tickerCatalog)) {
+      const hit = entry.holders.find((h) => h.id.toLowerCase() === me);
+      if (hit && hit.allocation > 0) out[ticker] = hit.allocation;
+    }
+    return out;
+  }, [loggedInAs, tickerCatalog]);
+
+  // Resolve the open `?t=TICKER` modal from the shared tickerCatalog (or
+  // movers fallback for pre-deploy cached responses).
+  const detailSubject = useMemo<TickerDetailSubject | null>(() => {
+    if (!openTicker) return null;
+    const canonical = canonicalTicker(openTicker.toUpperCase());
+    const entry = tickerCatalog?.[canonical];
+    if (entry) return catalogEntryToDetailSubject(entry);
+    const m = movers.find((x) => canonicalTicker(x.ticker) === canonical);
+    if (!m) return null;
+    return {
+      ticker: m.ticker,
+      name: m.name,
+      instrumentType: m.instrumentType ?? 'Common Stock',
+      currentPrice: m.price,
+      previousClose: m.previousClose ?? m.price / (1 + m.changePercent / 100),
+      regularMarketPrice: m.regularPrice,
+      extendedPrice: m.extendedPrice,
+      ...m.fundamentals,
+    };
+  }, [openTicker, tickerCatalog, movers]);
+
   const handleSignIn = async (userId: string, password: string) => {
     // Verify credentials via login endpoint — get token back
     const result = await loginToPortfolio(userId, password);
@@ -591,14 +814,23 @@ export function LandingPage() {
               }
               isLoading={isLoading}
               headerAction={sessionSwitch}
+              onOpenTicker={openDetail}
             />
 
-            {/* AI market snapshot (public); renders nothing until a pulse exists. */}
-            <MarketPulse latest={pulse} />
+            {/* AI market snapshot (public); held tickers auto-link to detail. */}
+            <MarketPulse
+              latest={pulse}
+              knownTickers={knownTickers}
+              onOpenTicker={openDetail}
+            />
 
-            {/* Upcoming macro releases + held-ticker earnings. Self-fetching
-                (useUpcomingEvents) and self-hiding when the feed is empty. */}
-            <UpcomingEvents />
+            {/* Upcoming macro releases + held-ticker earnings. Tap a row for
+                its stored detail; earnings tickers open the detail sheet and
+                tag the signed-in viewer's own portfolio weight. */}
+            <UpcomingEvents
+              onOpenTicker={openDetail}
+              myAllocations={myAllocations}
+            />
 
             {/* Portfolios List — same notepad-tab shell as the movers/pulse/
                 upcoming strips above, so they read as a matched stack. A folder tab
@@ -608,6 +840,13 @@ export function LandingPage() {
                 setting, promoted to a global preference; the From ATH link
                 beside the tab is this page's own. */}
             <div aria-label="Tracked portfolios">
+              {/* When MoversStrip is hidden outside regular hours, hoist the
+                  session switch above the tab bar on mobile (< sm) so it never
+                  overflows beside the w-36 Users tab + 1D/1W/30D/ATH toggle at
+                  390px while keeping the folder tab glued to the card below. */}
+              {!moversVisible && sessionSwitch && (
+                <div className="flex justify-end mb-1 sm:hidden">{sessionSwitch}</div>
+              )}
               {/* Folder tab jutting from the card's top-left — users icon +
                   label, no bottom border, z-10 so it paints over the card body's
                   top border into one connected notepad-tab shape. Matches the
@@ -623,24 +862,22 @@ export function LandingPage() {
                   </div>
                 </div>
                 <div className="flex items-end gap-3">
-                  {/* Fallback home for the switch when the movers strip is
-                      hidden (quiet day) — it normally sits on the movers tab
-                      row, the topmost card it affects. */}
-                  {!moversVisible && sessionSwitch}
-                  {/* From ATH toggle: the same text-tab switch as the At
-                      Close one; its left word names the global timeframe it
-                      returns to. */}
+                  {/* Fallback home for the switch on sm+ when the movers strip
+                      is hidden (quiet day / early overnight). */}
+                  {!moversVisible && sessionSwitch && (
+                    <div className="hidden sm:flex items-end">{sessionSwitch}</div>
+                  )}
+                  {/* Multi-horizon leaderboard toggle: 1D · 1W · 30D · ATH */}
                   <TextToggle
                     label="Users change basis"
                     options={[
-                      { label: globalTimeframe === '30d' ? '30D' : 'Today', value: false },
-                      { label: 'From ATH', value: true },
+                      { label: '1D', value: '1d' as RowView },
+                      { label: '1W', value: '1w' as RowView },
+                      { label: '30D', value: '30d' as RowView },
+                      { label: 'ATH', value: 'ath' as RowView },
                     ]}
-                    value={fromAth}
-                    onChange={(v) => {
-                      if (v && !fromAth) logFeatureEvent('landing:from-ath', undefined, loggedInAs);
-                      setFromAth(v);
-                    }}
+                    value={timeframe}
+                    onChange={handleSelectRowView}
                   />
                 </div>
               </div>
@@ -660,30 +897,35 @@ export function LandingPage() {
                 </div>
               ) : (
                 <div className="divide-y divide-border">
-                    {portfolios.map((portfolio) => {
-                      // Restricted = visibility !== public AND server omitted
-                      // the dollar total. Owner-side: server returned full
-                      // values, so isRestricted stays false.
+                    {boardItems.map((item) => {
+                      if (item.kind === 'benchmark') {
+                        return (
+                          <BenchmarkListRow
+                            key={`bench:${item.benchmark.ticker}`}
+                            benchmark={item.benchmark}
+                            pct={item.pct}
+                          />
+                        );
+                      }
+
+                      const portfolio = item.portfolio;
                       const isRestricted =
                         portfolio.visibility !== 'public' && portfolio.totalValue === null;
                       const restrictedAllocOnly = isRestricted && portfolio.allocation_public;
                       const shouldBlurValues = isFullyBlurred(portfolio);
                       const displayValue = getDisplayValue(portfolio, showExtendedHours);
-                      // Today's move % — the ranked metric. Null (unknown move /
-                      // no 30D anchor) flows through so the row renders "—".
                       const displayChangePercent = getDisplayChangePercent(
                         portfolio,
                         showExtendedHours,
                         timeframe,
                       );
-                      // Today's dollar move, shown beside the % (`-$612k`). Null
-                      // for allocation-only / unknown rows → "%-only" / "—".
                       const displayChange = getDisplayDayChange(
                         portfolio,
                         showExtendedHours,
                         timeframe,
                       );
                       const rank = rankById[portfolio.id] ?? null;
+                      const drivers = getOwnerDrivers(portfolio, showExtendedHours, timeframe);
 
                       return (
                         <PortfolioListRow
@@ -696,6 +938,8 @@ export function LandingPage() {
                           restrictedAllocOnly={restrictedAllocOnly}
                           rank={rank}
                           rankedCount={rankedCount}
+                          drivers={drivers}
+                          onOpenTicker={openDetail}
                         />
                       );
                     })}
@@ -778,6 +1022,11 @@ export function LandingPage() {
           visibility={data?.portfolios.find((p) => p.id.toLowerCase() === loggedInAs.toLowerCase())?.visibility}
           onClose={() => setShowShare(false)}
         />
+      )}
+
+      {/* Unified Ticker Detail Modal for Movers, Pulse, Upcoming & Drivers */}
+      {detailSubject && (
+        <TickerDetailModal subject={detailSubject} onClose={closeDetail} />
       )}
 
       {/* Footer */}

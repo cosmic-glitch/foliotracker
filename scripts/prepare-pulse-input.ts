@@ -23,8 +23,14 @@
 import fs from 'fs';
 import path from 'path';
 import { getMultipleQuotes, getTickerNews } from '../api/_lib/yahoo.js';
-import { getMarketStatus, getPreviousSessionClose, isMarketOpen } from '../api/_lib/cache.js';
-import { getRecentMarketPulses } from '../api/_lib/db.js';
+import {
+  getMarketStatus,
+  getPreviousSessionClose,
+  isMarketOpen,
+  isTradingDate,
+  shiftDateKey,
+} from '../api/_lib/cache.js';
+import { getRecentMarketPulses, getUpcomingEvents } from '../api/_lib/db.js';
 
 const OUT_PATH = 'scripts/pulse-output/input.json';
 const SKIP_EXIT_CODE = 10;
@@ -33,14 +39,60 @@ const SKIP_EXIT_CODE = 10;
 const MOVERS_URL = 'https://foliotracker.pro/api/portfolios';
 
 const MINUTE = 60_000;
+const POST_AH_MIN_MOVER_ABS_PCT = 1.5;
 
-function inWindow(now: Date): boolean {
-  // Open now, opening within the hour, or closed within the last half hour.
-  return (
+type PulseEdition = 'intraday' | 'post-ah' | 'week-in-review';
+
+function getETClock(now: Date): { dateKey: string; minutesFromMidnight: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  const dateKey = `${get('year')}-${get('month')}-${get('day')}`;
+  const hour = Number(get('hour')) % 24;
+  const minute = Number(get('minute'));
+  return { dateKey, minutesFromMidnight: hour * 60 + minute };
+}
+
+// Which pulse slot this tick belongs to (or null to skip):
+// - Intraday window: trading days 60m before open → 30m after regular close
+//   (8:35–16:05 ET; 8:35–13:05 ET on half-days). If it's the final post-close
+//   tick before a weekend or holiday, tag it `week-in-review` so weekend
+//   check-ins read a crisp weekly wrap + next catalyst instead of stale copy.
+// - Post-AH wrap: 20:00–20:29 ET on trading days followed by another trading
+//   day (never pre-weekend/pre-holiday, so it doesn't overwrite week-in-review)
+//   for Asia/Europe morning readers — gated downstream on at least one extended
+//   mover clearing ±1.5%.
+function detectEdition(now: Date): PulseEdition | null {
+  const inRegularWindow =
     isMarketOpen(now) ||
     isMarketOpen(new Date(now.getTime() + 60 * MINUTE)) ||
-    isMarketOpen(new Date(now.getTime() - 30 * MINUTE))
-  );
+    isMarketOpen(new Date(now.getTime() - 30 * MINUTE));
+
+  const et = getETClock(now);
+  const nextDayClosed = !isTradingDate(shiftDateKey(et.dateKey, 1));
+  if (inRegularWindow) {
+    const justClosed = !isMarketOpen(now) && isMarketOpen(new Date(now.getTime() - 30 * MINUTE));
+    if (justClosed && nextDayClosed) return 'week-in-review';
+    return 'intraday';
+  }
+
+  if (
+    isTradingDate(et.dateKey) &&
+    !nextDayClosed &&
+    et.minutesFromMidnight >= 20 * 60 &&
+    et.minutesFromMidnight < 20 * 60 + 30
+  ) {
+    return 'post-ah';
+  }
+
+  return null;
 }
 
 // Yield indices quote the yield in percent; their move is reported in basis
@@ -80,10 +132,18 @@ interface ApiMover {
   holders: string[];
 }
 
+interface ApiBenchmarkRow {
+  ticker: string;
+  label: string;
+  oneWeekChangePercent?: number | null;
+  regularOneWeekChangePercent?: number | null;
+}
+
 // Best-effort: a down API shouldn't cost the pulse, just its stock angle.
-async function fetchMovers(): Promise<{
+async function fetchLandingSnapshot(): Promise<{
   regularSession: { ticker: string; name: string; changePercent: number; heldBy: number }[];
   extendedHours: { ticker: string; name: string; changePercent: number; heldBy: number }[] | null;
+  spyOneWeekChangePercent: number | null;
 }> {
   const shape = (ms: ApiMover[]) =>
     ms.map((m) => ({
@@ -95,16 +155,33 @@ async function fetchMovers(): Promise<{
   try {
     const res = await fetch(MOVERS_URL, { signal: AbortSignal.timeout(20_000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const { movers } = await res.json();
+    const payload = await res.json();
+    const { movers, benchmarks } = payload as {
+      movers?: { regular: ApiMover[]; extended: ApiMover[]; extendedBasis?: string };
+      benchmarks?: ApiBenchmarkRow[];
+    };
+
+    const spyBench = (benchmarks ?? []).find((b) => b.ticker === 'SPY');
+    const rawSpy1w = spyBench?.regularOneWeekChangePercent ?? spyBench?.oneWeekChangePercent;
+    const spyOneWeekChangePercent =
+      typeof rawSpy1w === 'number'
+        ? round(rawSpy1w, 2)
+        : null;
+
     return {
-      regularSession: shape(movers.regular),
+      regularSession: shape(movers?.regular ?? []),
       // `extended` is only its own ranking when extendedBasis says so; otherwise
       // it's a copy of `regular`.
-      extendedHours: movers.extendedBasis === 'extended-only' ? shape(movers.extended) : null,
+      extendedHours: movers?.extendedBasis === 'extended-only' ? shape(movers.extended ?? []) : null,
+      spyOneWeekChangePercent,
     };
   } catch (err) {
-    console.warn(`prepare-pulse: movers fetch failed (${err instanceof Error ? err.message : err}); continuing without`);
-    return { regularSession: [], extendedHours: null };
+    console.warn(`prepare-pulse: landing fetch failed (${err instanceof Error ? err.message : err}); continuing without`);
+    return {
+      regularSession: [],
+      extendedHours: null,
+      spyOneWeekChangePercent: null,
+    };
   }
 }
 
@@ -144,15 +221,35 @@ async function fetchMoverNews(
 
 async function main(): Promise<void> {
   const now = new Date();
-  if (!process.argv.includes('--force') && !inWindow(now)) {
+  const force = process.argv.includes('--force');
+  const detected = detectEdition(now);
+  if (!force && !detected) {
     console.log(`[${now.toISOString()}] prepare-pulse: outside window, skipping`);
     process.exit(SKIP_EXIT_CODE);
   }
+  const edition: PulseEdition = detected ?? 'intraday';
 
-  const [quotes, movers] = await Promise.all([
+  const [quotes, landing] = await Promise.all([
     getMultipleQuotes(SYMBOLS.map((s) => s.symbol)),
-    fetchMovers(),
+    fetchLandingSnapshot(),
   ]);
+  const movers = {
+    regularSession: landing.regularSession,
+    extendedHours: landing.extendedHours,
+  };
+
+  // Post-AH wrap only runs when after-hours actually produced a notable move
+  // (e.g. an earnings reaction or major headline), so quiet evenings stay calm.
+  if (edition === 'post-ah' && !force) {
+    const biggestAh = Math.max(
+      0,
+      ...(movers.extendedHours ?? []).map((m) => Math.abs(m.changePercent)),
+    );
+    if (biggestAh < POST_AH_MIN_MOVER_ABS_PCT) {
+      console.log(`[${now.toISOString()}] prepare-pulse: quiet after-hours (max ${biggestAh.toFixed(2)}%), skipping post-ah wrap`);
+      process.exit(SKIP_EXIT_CODE);
+    }
+  }
   const market = SYMBOLS.flatMap(({ symbol, label, kind }) => {
     const q = quotes.get(symbol);
     if (!q) return [];
@@ -185,18 +282,39 @@ async function main(): Promise<void> {
     .filter((p) => new Date(p.generated_at).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) === todayET)
     .map((p) => ({ at: etTime(new Date(p.generated_at)), headline: p.headline, body: p.body }));
 
+  // Week-in-review context (Friday / pre-holiday close): next week's top
+  // catalyst + weekly index/group read so weekend visitors get a fresh wrap.
+  let weeklySummary:
+    | {
+        spyOneWeekChangePercent: number | null;
+        nextCatalyst: { date: string; title: string } | null;
+      }
+    | undefined;
+  if (edition === 'week-in-review') {
+    const upcoming = await getUpcomingEvents().catch(() => []);
+    // Strictly after today (ET): at 16:05 ET Friday, UTC is still Friday so
+    // `getUpcomingEvents()` still includes Friday morning's already-passed events.
+    const nextEvent = upcoming.find((e) => e.event_date > todayET);
+    weeklySummary = {
+      spyOneWeekChangePercent: landing.spyOneWeekChangePercent,
+      nextCatalyst: nextEvent ? { date: nextEvent.event_date, title: nextEvent.title } : null,
+    };
+  }
+
   const input = {
     nowET: etTime(now),
+    edition,
     marketStatus: getMarketStatus(now),
     market,
     movers,
     moverNews,
+    ...(weeklySummary && { weeklySummary }),
     earlierPulsesToday: earlier,
   };
 
   fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
   fs.writeFileSync(OUT_PATH, JSON.stringify(input, null, 2) + '\n');
-  console.log(`[${now.toISOString()}] prepare-pulse: wrote ${OUT_PATH} (${market.length} quotes, ${movers.regularSession.length} movers, ${Object.keys(moverNews).length} with news, ${earlier.length} earlier pulses, status=${input.marketStatus})`);
+  console.log(`[${now.toISOString()}] prepare-pulse: wrote ${OUT_PATH} (edition=${edition}, ${market.length} quotes, ${movers.regularSession.length} movers, ${Object.keys(moverNews).length} with news, ${earlier.length} earlier pulses, status=${input.marketStatus})`);
 }
 
 main().catch((err) => {

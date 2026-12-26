@@ -47,7 +47,7 @@ import {
   rollOvernightPreviousClose,
   writeDaytimeOvernightBarsCache,
 } from './overnight.js';
-import { setSnapshotInRedis, setPricesInRedis } from './redis.js';
+import { setSnapshotInRedis, setPricesInRedis, setLandingBenchmarksInRedis, type LandingBenchmark } from './redis.js';
 import {
   closedTodayTickers,
   dayTotals,
@@ -1136,6 +1136,65 @@ export async function refreshAllSnapshots(): Promise<void> {
   const spyHistoricalPrices = historicalPrices.get(BENCHMARK_TICKER) || new Map();
   const benchmarkHistory = computeBenchmarkHistory(spyHistoricalPrices);
 
+  // Cache S&P 500 landing-page par-line metrics (1D, 1W, 30D, From ATH — both
+  // extended and regular bases) so api/portfolios.ts can sort it into Users.
+  const spyQuote = priceMap.get(BENCHMARK_TICKER);
+  const spyRegular = regularPriceMap.get(BENCHMARK_TICKER);
+  if (spyQuote && spyQuote.currentPrice > 0) {
+    const extPrice = spyQuote.currentPrice;
+    const regPrice =
+      spyRegular && spyRegular.currentPrice > 0 ? spyRegular.currentPrice : extPrice;
+    const pctMove = (to: number, from: number | null | undefined) =>
+      from != null && from > 0 ? ((to - from) / from) * 100 : null;
+
+    // 1D: during overnight, At Close uses priorPreviousClose (same as portfolios).
+    const regPrevClose = priorPreviousCloses?.get(BENCHMARK_TICKER) ?? spyQuote.previousClose;
+    const dayChangePercent = pctMove(extPrice, spyQuote.previousClose);
+    const regularDayChangePercent = pctMove(regPrice, regPrevClose);
+
+    // 1W & 30D: match the same calendar cutoffs portfolios use.
+    const spyDates = Array.from(spyHistoricalPrices.keys())
+      .filter((d) => d < tradingDate)
+      .sort();
+    const oneWeekCutoff = shiftDateKey(tradingDate, -7);
+    let oneWeekAnchor: number | null = null;
+    for (const d of spyDates) {
+      if (d <= oneWeekCutoff) oneWeekAnchor = spyHistoricalPrices.get(d) ?? oneWeekAnchor;
+    }
+    if (oneWeekAnchor == null && spyDates.length > 0) {
+      oneWeekAnchor = spyHistoricalPrices.get(spyDates[0]) ?? null;
+    }
+    const thirtyDayAnchorDate = spyDates.find((d) => d >= thirtyDayCutoff) ?? spyDates[0];
+    const thirtyDayAnchor = thirtyDayAnchorDate
+      ? spyHistoricalPrices.get(thirtyDayAnchorDate) ?? null
+      : null;
+
+    // From ATH: highest split-adjusted price across Yahoo's 52-week high,
+    // cached daily closes, and current prints (capped at 0% on fresh highs).
+    let peak = yahoo52WeekHighMap.get(BENCHMARK_TICKER) ?? 0;
+    for (const c of spyHistoricalPrices.values()) {
+      if (c > peak) peak = c;
+    }
+    if (regPrice > peak) peak = regPrice;
+    const athPct = (price: number) =>
+      peak > 0 ? (price >= peak ? 0 : ((price - peak) / peak) * 100) : null;
+
+    const spyBenchmark: LandingBenchmark = {
+      ticker: BENCHMARK_TICKER,
+      label: 'S&P 500',
+      dayChangePercent,
+      regularDayChangePercent,
+      oneWeekChangePercent: pctMove(extPrice, oneWeekAnchor),
+      regularOneWeekChangePercent: pctMove(regPrice, oneWeekAnchor),
+      thirtyDayChangePercent: pctMove(extPrice, thirtyDayAnchor),
+      regularThirtyDayChangePercent: pctMove(regPrice, thirtyDayAnchor),
+      athChangePercent: athPct(extPrice),
+      regularAthChangePercent: athPct(regPrice),
+      updatedAt: new Date().toISOString(),
+    };
+    await setLandingBenchmarksInRedis([spyBenchmark]);
+  }
+
   // Get market status
   const marketStatus = getMarketStatus();
 
@@ -1172,7 +1231,7 @@ export async function refreshAllSnapshots(): Promise<void> {
     const closedToday = computeClosedToday(dayEdits, holdings, priceMap);
     const { dayChange: totalDayChange, dayChangePercent: totalDayChangePercent } = dayTotals(snapshotHoldings, closedToday, (h) => h.value);
 
-    const { points: history30d, holdingChanges: thirtyDayHoldingChanges } = computeActual30DHistory({
+    const { points: history30d, holdingChanges: thirtyDayHoldingChanges, holdingChanges7d } = computeActual30DHistory({
       dailyValues: recentDailyValues.get(portfolio.id) || [],
       recentEdits: recentHoldingsEdits.get(portfolio.id) || [],
       tradingDate,
@@ -1185,11 +1244,12 @@ export async function refreshAllSnapshots(): Promise<void> {
       currentPrices: priceMap,
       historicalPrices,
     });
-    // Trade-aware per-holding 30D $ gain (only dollars earned while held;
+    // Trade-aware per-holding 30D & 1W $ gains (only dollars earned while held;
     // thirtyDayChangePercent stays the ticker's own 30D price move, matching 1D).
     for (const h of snapshotHoldings) {
       if (h.isStatic) continue;
       h.thirtyDayChange = history30d.length > 0 ? (thirtyDayHoldingChanges.get(h.ticker) ?? 0) : null;
+      h.oneWeekChange = history30d.length > 0 ? (holdingChanges7d.get(h.ticker) ?? 0) : null;
     }
     const history1d = await compute1DHistory(holdings, intradayPrices, priceMap, dayEdits, closedToday);
 
@@ -1435,7 +1495,7 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
   const closedToday = computeClosedToday(dayEdits, holdings, priceMap);
   const { dayChange: totalDayChange, dayChangePercent: totalDayChangePercent } = dayTotals(snapshotHoldings, closedToday, (h) => h.value);
 
-  const { points: history30d, holdingChanges: thirtyDayHoldingChanges } = computeActual30DHistory({
+  const { points: history30d, holdingChanges: thirtyDayHoldingChanges, holdingChanges7d } = computeActual30DHistory({
     dailyValues: portfolioDailyValues,
     recentEdits: portfolioRecentEdits,
     tradingDate: singleTradingDate,
@@ -1451,6 +1511,7 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
   for (const h of snapshotHoldings) {
     if (h.isStatic) continue;
     h.thirtyDayChange = history30d.length > 0 ? (thirtyDayHoldingChanges.get(h.ticker) ?? 0) : null;
+    h.oneWeekChange = history30d.length > 0 ? (holdingChanges7d.get(h.ticker) ?? 0) : null;
   }
   const history1d = await compute1DHistory(holdings, intradayPrices, priceMap, dayEdits, closedToday);
 

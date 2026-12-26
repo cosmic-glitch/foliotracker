@@ -11,6 +11,7 @@ import {
   recordHoldingsHistory,
   authenticateRequest,
   verifySessionToken,
+  extractBearerToken,
   deleteSessionsForPortfolio,
   updatePortfolioSettings,
   isAllowedViewer,
@@ -26,8 +27,8 @@ import {
 } from './_lib/db.js';
 import { getSymbolInfo, getQuote } from './_lib/yahoo.js';
 import { refreshPortfolioSnapshot } from './_lib/snapshot.js';
-import { dayTotals } from './_lib/day-flows.js';
-import { computeThirtyDayMetrics } from './_lib/thirty-day.js';
+import { dayTotals, holdingDayBase } from './_lib/day-flows.js';
+import { computeThirtyDayMetrics, computeOneWeekMetrics } from './_lib/thirty-day.js';
 import { isMarketOpen, isOvernight, getCurrentTradingSessionRange } from './_lib/cache.js';
 import { fromAth, EMPTY_FROM_ATH } from './_lib/ath.js';
 import {
@@ -42,6 +43,9 @@ import {
   deleteSnapshotFromRedis,
   deletePortfolioFromRedis,
   getAthFromRedis,
+  getPricesFromRedis,
+  getLandingBenchmarksFromRedis,
+  type LandingBenchmark,
 } from './_lib/redis.js';
 
 const MAX_PORTFOLIOS = 10;
@@ -449,19 +453,55 @@ interface MarketMover {
 
 const MOVER_STOCK_MIN_ABS_CHANGE_PCT = 2;
 const MOVER_ETF_MIN_ABS_CHANGE_PCT = 1.5;
+// Dust positions (e.g. a 0.02% holding) never qualify as top movers ahead of
+// stocks that actually move the group's money. Widely held core positions
+// (summed allocation ≥ 15% across portfolios) qualify at a lower move bar.
+const MOVER_MIN_MAX_ALLOCATION_PCT = 0.5;
+const MOVER_CORE_TOTAL_ALLOCATION_PCT = 15;
+const MOVER_CORE_MIN_ABS_CHANGE_PCT = 0.75;
 // Floor on how many names the strip shows — one mover per row in the pill
 // (keep in sync with DISPLAY_COUNT in src/components/MoversStrip.tsx).
 const MOVER_MIN_COUNT = 3;
 // Ceiling on how many names the strip shows in aggregate — even on a wild day
 // when dozens of names qualify, the expanded pill tops out here (the "N more"
 // link reveals up to this many rows, never the full qualified count). The
-// highest-ranked names by √breadth × |move| make the cut. Enforced server-side
-// so the payload — and the client's "N more" count, which is derived from the
-// returned length — both respect the cap.
+// highest-ranked names by √totalAllocation × |move| make the cut. Enforced
+// server-side so the payload — and the client's "N more" count, which is
+// derived from the returned length — both respect the cap.
 const MOVER_MAX_COUNT = 10;
 // Dual share classes count as one company for breadth; the canonical ticker
 // (value side) is what the strip displays.
 const SHARE_CLASS_ALIASES: Record<string, string> = { GOOGL: 'GOOG' };
+const DEMO_PORTFOLIO_ID = 'demo';
+
+// Public ticker metadata + group ownership allocations (percentages only, no
+// dollars) for TickerDetailModal opened from Movers, Pulse, Upcoming, Drivers,
+// or any portfolio page.
+interface TickerCatalogEntry {
+  ticker: string;
+  name: string;
+  instrumentType: string;
+  price: number;
+  previousClose: number;
+  regularPrice: number;
+  extendedPrice: number;
+  fundamentals: MoverFundamentals;
+  holders: Array<{ id: string; allocation: number }>;
+}
+
+interface PortfolioDriver {
+  ticker: string;
+  change: number;
+}
+
+interface PortfolioTopDrivers {
+  day: PortfolioDriver[];
+  regularDay: PortfolioDriver[];
+  oneWeek: PortfolioDriver[];
+  regularOneWeek: PortfolioDriver[];
+  thirtyDay: PortfolioDriver[];
+  regularThirtyDay: PortfolioDriver[];
+}
 
 function computeMarketMovers(
   portfolios: DbPortfolioListItem[],
@@ -475,6 +515,7 @@ function computeMarketMovers(
     string,
     {
       holders: Set<string>;
+      allocByPortfolio: Map<string, number>;
       previousClose: number;
       priceExtended: number;
       priceRegular: number;
@@ -489,6 +530,7 @@ function computeMarketMovers(
   >();
 
   for (const portfolio of portfolios) {
+    if (portfolio.id.toLowerCase() === DEMO_PORTFOLIO_ID) continue;
     // Only portfolios whose tickers are already visible to everyone may
     // contribute (allocation_public=false keeps holdings private).
     const allocationPublic = portfolio.allocation_public ?? true;
@@ -498,7 +540,7 @@ function computeMarketMovers(
     if (!snapshot) continue;
 
     for (const h of snapshot.holdings_json) {
-      if (h.isStatic || !Number.isFinite(h.currentPrice)) continue;
+      if (h.isStatic || !Number.isFinite(h.currentPrice) || h.currentPrice <= 0) continue;
       const eligible =
         h.instrumentType === 'Common Stock' || h.instrumentType === 'ETF';
       if (!eligible) continue;
@@ -522,12 +564,6 @@ function computeMarketMovers(
           ? ((regPrice - regPrevClose) / regPrevClose) * 100
           : 0;
       // Extended-only move: latest pre/post-market print vs the regular close.
-      // currentPrice carries the latest extended print (see the snapshot
-      // refresh). NOTE: during the regular session the two do NOT coincide —
-      // currentPrice is the last 1-minute intraday bar while regularMarketPrice
-      // is Yahoo's quote tick, so they differ by a few basis points of noise
-      // on virtually every name. The extended basis is therefore only
-      // meaningful outside regular hours; see the isMarketOpen gate below.
       const changeExtended =
         regPrice > 0 ? ((h.currentPrice - regPrice) / regPrice) * 100 : 0;
 
@@ -552,6 +588,7 @@ function computeMarketMovers(
       if (!entry) {
         entry = {
           holders: new Set(),
+          allocByPortfolio: new Map(),
           previousClose: h.previousClose,
           priceExtended: h.currentPrice,
           priceRegular: regPrice,
@@ -566,6 +603,11 @@ function computeMarketMovers(
         byTicker.set(canonical, entry);
       }
       entry.holders.add(portfolio.id);
+      const alloc = Number.isFinite(h.allocation) && h.allocation > 0 ? h.allocation : 0;
+      entry.allocByPortfolio.set(
+        portfolio.id,
+        (entry.allocByPortfolio.get(portfolio.id) ?? 0) + alloc,
+      );
       // Share classes drift slightly; report the canonical ticker's own move
       // and its fundamentals.
       if (isCanonical && !entry.fromCanonical) {
@@ -581,67 +623,100 @@ function computeMarketMovers(
     }
   }
 
-  // Candidate pool: every held name (no minimum-holders floor), carrying both
-  // price bases so each can be ranked independently.
-  const candidates = Array.from(byTicker.entries()).map(([ticker, e]) => ({
-    ticker,
-    previousClose: e.previousClose,
-    priceExtended: e.priceExtended,
-    priceRegular: e.priceRegular,
-    changeExtended: e.changeExtended,
-    changeRegular: e.changeRegular,
-    numPortfolios: e.holders.size,
-    // Holder handles in insertion (creation) order — matches the Users list.
-    holders: Array.from(e.holders),
-    isEtf: e.isEtf,
-    name: e.name,
-    instrumentType: e.instrumentType,
-    fundamentals: e.fundamentals,
-  }));
+  // Candidate pool: every held stock/ETF across real portfolios, carrying both
+  // price bases plus portfolio-weight impact stats.
+  const candidates = Array.from(byTicker.entries()).map(([ticker, e]) => {
+    let totalAllocation = 0;
+    let maxAllocation = 0;
+    for (const w of e.allocByPortfolio.values()) {
+      totalAllocation += w;
+      if (w > maxAllocation) maxAllocation = w;
+    }
+    return {
+      ticker,
+      previousClose: e.previousClose,
+      priceExtended: e.priceExtended,
+      priceRegular: e.priceRegular,
+      changeExtended: e.changeExtended,
+      changeRegular: e.changeRegular,
+      numPortfolios: e.holders.size,
+      totalAllocation,
+      maxAllocation,
+      // Holder handles in insertion (creation) order — matches the Users list.
+      holders: Array.from(e.holders),
+      isEtf: e.isEtf,
+      name: e.name,
+      instrumentType: e.instrumentType,
+      fundamentals: e.fundamentals,
+    };
+  });
 
-  // Rank one price basis: √breadth × |move| (the noteworthiness product). Names
-  // clearing the per-type threshold lead; quiet days backfill by rank up to
-  // MOVER_MIN_COUNT so the strip never comes up short.
+  // Rank one price basis by impact: √totalAllocation × |move|. Weighting by
+  // group allocation keeps tiny dust positions (e.g. 0.02% KHC) from beating
+  // core shared positions (META/GOOG/NVDA) while still letting a big single-
+  // holder swing on a meaningful position surface.
   const rankBy = (
     pickChange: (c: (typeof candidates)[number]) => number,
     pickPrice: (c: (typeof candidates)[number]) => number
   ): MarketMover[] => {
     const scored = candidates
-      .map((c) => ({
-        ticker: c.ticker,
-        price: pickPrice(c),
-        changePercent: pickChange(c),
-        previousClose: c.previousClose,
-        regularPrice: c.priceRegular,
-        extendedPrice: c.priceExtended,
-        numPortfolios: c.numPortfolios,
-        holders: c.holders,
-        isEtf: c.isEtf,
-        name: c.name,
-        instrumentType: c.instrumentType,
-        fundamentals: c.fundamentals,
-      }))
-      .sort(
-        (a, b) =>
-          Math.sqrt(b.numPortfolios) * Math.abs(b.changePercent) -
-          Math.sqrt(a.numPortfolios) * Math.abs(a.changePercent)
-      );
+      .map((c) => {
+        const changePercent = pickChange(c);
+        const weight = Math.max(c.totalAllocation, 0.01);
+        return {
+          ticker: c.ticker,
+          price: pickPrice(c),
+          changePercent,
+          previousClose: c.previousClose,
+          regularPrice: c.priceRegular,
+          extendedPrice: c.priceExtended,
+          numPortfolios: c.numPortfolios,
+          totalAllocation: c.totalAllocation,
+          maxAllocation: c.maxAllocation,
+          impactScore: Math.sqrt(weight) * Math.abs(changePercent),
+          holders: c.holders,
+          isEtf: c.isEtf,
+          name: c.name,
+          instrumentType: c.instrumentType,
+          fundamentals: c.fundamentals,
+        };
+      })
+      .sort((a, b) => b.impactScore - a.impactScore);
 
-    const qualified = scored.filter(
-      (c) =>
-        Math.abs(c.changePercent) >=
-        (c.isEtf ? MOVER_ETF_MIN_ABS_CHANGE_PCT : MOVER_STOCK_MIN_ABS_CHANGE_PCT)
-    );
+    const qualified = scored.filter((c) => {
+      if (c.maxAllocation < MOVER_MIN_MAX_ALLOCATION_PCT) return false;
+      const absMove = Math.abs(c.changePercent);
+      const stdThreshold = c.isEtf
+        ? MOVER_ETF_MIN_ABS_CHANGE_PCT
+        : MOVER_STOCK_MIN_ABS_CHANGE_PCT;
+      if (absMove >= stdThreshold) return true;
+      return (
+        c.totalAllocation >= MOVER_CORE_TOTAL_ALLOCATION_PCT &&
+        absMove >= MOVER_CORE_MIN_ABS_CHANGE_PCT
+      );
+    });
 
     // Cap the qualified leaders at MOVER_MAX_COUNT (they're already rank-sorted,
     // so this keeps the most noteworthy). The backfill below only fires when
-    // fewer than MOVER_MIN_COUNT qualify, so the total can never exceed the cap.
+    // fewer than MOVER_MIN_COUNT qualify, preferring non-dust positions so tiny
+    // holdings never displace real positions on quiet days or trip post-AH gating.
     const result = qualified.slice(0, MOVER_MAX_COUNT);
     if (result.length < MOVER_MIN_COUNT) {
       const chosen = new Set(result.map((c) => c.ticker));
+      const nonDust = scored.filter((c) => c.maxAllocation >= MOVER_MIN_MAX_ALLOCATION_PCT);
+      for (const c of nonDust) {
+        if (result.length >= MOVER_MIN_COUNT) break;
+        if (!chosen.has(c.ticker)) {
+          result.push(c);
+          chosen.add(c.ticker);
+        }
+      }
       for (const c of scored) {
         if (result.length >= MOVER_MIN_COUNT) break;
-        if (!chosen.has(c.ticker)) result.push(c);
+        if (!chosen.has(c.ticker)) {
+          result.push(c);
+          chosen.add(c.ticker);
+        }
       }
     }
 
@@ -692,6 +767,214 @@ function computeMarketMovers(
   };
 }
 
+// Build a compact public catalog of every non-static ticker held across active
+// non-demo portfolios (prices, fundamentals, and allocation % per holder).
+// Drives (a) opening TickerDetailModal from Pulse, Upcoming, or personal
+// Drivers even when a ticker isn't in Top movers, and (b) the "Held by the
+// group" bar section inside TickerDetailModal without extra API calls.
+function buildTickerCatalog(
+  portfolios: DbPortfolioListItem[],
+  snapshotMap: Map<string, DbPortfolioSnapshot>,
+): Record<string, TickerCatalogEntry> {
+  const map = new Map<
+    string,
+    {
+      entry: TickerCatalogEntry;
+      allocByPortfolio: Map<string, number>;
+      fromCanonical: boolean;
+    }
+  >();
+
+  for (const portfolio of portfolios) {
+    if (portfolio.id.toLowerCase() === DEMO_PORTFOLIO_ID) continue;
+    const allocationPublic = portfolio.allocation_public ?? true;
+    if (portfolio.visibility !== 'public' && !allocationPublic) continue;
+
+    const snapshot = snapshotMap.get(portfolio.id);
+    if (!snapshot) continue;
+
+    for (const h of snapshot.holdings_json) {
+      if (h.isStatic || !Number.isFinite(h.currentPrice) || h.currentPrice <= 0) continue;
+
+      const canonical = SHARE_CLASS_ALIASES[h.ticker] ?? h.ticker;
+      const isCanonical = h.ticker === canonical;
+      const regPrice =
+        Number.isFinite(h.regularMarketPrice) && h.regularMarketPrice > 0
+          ? h.regularMarketPrice
+          : h.currentPrice;
+      const fundamentals: MoverFundamentals = {
+        marketCap: h.marketCap ?? null,
+        revenue: h.revenue,
+        earnings: h.earnings,
+        peRatio: h.peRatio ?? null,
+        forwardPE: h.forwardPE,
+        forwardPENext: h.forwardPENext ?? null,
+        forwardPENext2: h.forwardPENext2 ?? null,
+        operatingMargin: h.operatingMargin,
+        revenueGrowth3Y: h.revenueGrowth3Y,
+        epsGrowth3Y: h.epsGrowth3Y,
+        pctTo52WeekHigh: h.pctTo52WeekHigh,
+        week52High: h.week52High ?? null,
+      };
+
+      let rec = map.get(canonical);
+      if (!rec) {
+        rec = {
+          entry: {
+            ticker: canonical,
+            name: h.name,
+            instrumentType: h.instrumentType,
+            price: h.currentPrice,
+            previousClose: h.previousClose,
+            regularPrice: regPrice,
+            extendedPrice: h.currentPrice,
+            fundamentals,
+            holders: [],
+          },
+          allocByPortfolio: new Map(),
+          fromCanonical: isCanonical,
+        };
+        map.set(canonical, rec);
+      } else if (isCanonical && !rec.fromCanonical) {
+        rec.entry.name = h.name;
+        rec.entry.instrumentType = h.instrumentType;
+        rec.entry.price = h.currentPrice;
+        rec.entry.previousClose = h.previousClose;
+        rec.entry.regularPrice = regPrice;
+        rec.entry.extendedPrice = h.currentPrice;
+        rec.entry.fundamentals = fundamentals;
+        rec.fromCanonical = true;
+      }
+
+      if (Number.isFinite(h.allocation) && h.allocation > 0) {
+        rec.allocByPortfolio.set(
+          portfolio.id,
+          (rec.allocByPortfolio.get(portfolio.id) ?? 0) + h.allocation,
+        );
+      }
+    }
+  }
+
+  const catalog: Record<string, TickerCatalogEntry> = {};
+  for (const [ticker, { entry, allocByPortfolio }] of map.entries()) {
+    entry.holders = Array.from(allocByPortfolio.entries())
+      .map(([id, allocation]) => ({ id, allocation: Math.round(allocation * 10) / 10 }))
+      .sort((a, b) => b.allocation - a.allocation || a.id.localeCompare(b.id));
+    catalog[ticker] = entry;
+  }
+  return catalog;
+}
+
+// Top 3 tradeable dollar P&L drivers for the signed-in owner's own portfolio
+// across 1D, 1W, and 30D (both extended and regular bases). Consolidates share
+// classes (GOOGL → GOOG). Returned ONLY to the portfolio's own owner.
+function computeOwnerTopDrivers(
+  snapshot: DbPortfolioSnapshot,
+  hasPriorCloseBasis: boolean,
+): PortfolioTopDrivers {
+  const sumInto = (m: Map<string, number>, ticker: string, delta: number) => {
+    if (!Number.isFinite(delta)) return;
+    m.set(ticker, (m.get(ticker) ?? 0) + delta);
+  };
+  const topN = (m: Map<string, number>, n = 3): PortfolioDriver[] =>
+    Array.from(m.entries())
+      .filter(([, v]) => Math.abs(v) >= 1)
+      .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+      .slice(0, n)
+      .map(([ticker, change]) => ({ ticker, change }));
+
+  const day = new Map<string, number>();
+  const regularDay = new Map<string, number>();
+  const oneWeek = new Map<string, number>();
+  const regularOneWeek = new Map<string, number>();
+  const thirtyDay = new Map<string, number>();
+  const regularThirtyDay = new Map<string, number>();
+
+  for (const h of snapshot.holdings_json) {
+    if (h.isStatic) continue;
+    const canonical = SHARE_CLASS_ALIASES[h.ticker] ?? h.ticker;
+    const regPrice =
+      Number.isFinite(h.regularMarketPrice) && h.regularMarketPrice > 0
+        ? h.regularMarketPrice
+        : h.currentPrice;
+    const regDeltaFromExt = h.shares * (regPrice - h.currentPrice);
+
+    sumInto(day, canonical, h.dayChange);
+
+    if (hasPriorCloseBasis) {
+      const priorClose =
+        typeof h.priorPreviousClose === 'number' && h.priorPreviousClose > 0
+          ? h.priorPreviousClose
+          : h.previousClose;
+      sumInto(regularDay, canonical, h.shares * (regPrice - priorClose));
+    } else {
+      const base = holdingDayBase(h);
+      sumInto(regularDay, canonical, h.shares * regPrice - base.dayBaseValue - base.dayFlow);
+    }
+
+    if (typeof h.oneWeekChange === 'number' && Number.isFinite(h.oneWeekChange)) {
+      sumInto(oneWeek, canonical, h.oneWeekChange);
+      sumInto(regularOneWeek, canonical, h.oneWeekChange + regDeltaFromExt);
+    }
+    if (typeof h.thirtyDayChange === 'number' && Number.isFinite(h.thirtyDayChange)) {
+      sumInto(thirtyDay, canonical, h.thirtyDayChange);
+      sumInto(regularThirtyDay, canonical, h.thirtyDayChange + regDeltaFromExt);
+    }
+  }
+
+  return {
+    day: topN(day),
+    regularDay: topN(regularDay),
+    oneWeek: topN(oneWeek),
+    regularOneWeek: topN(regularOneWeek),
+    thirtyDay: topN(thirtyDay),
+    regularThirtyDay: topN(regularThirtyDay),
+  };
+}
+
+// Fallback S&P 500 landing benchmark built from Redis `price:SPY` + any
+// snapshot's `benchmark_30d_json` when `landing_benchmarks:v1` is cold (e.g.
+// immediately after deploy before the next VM refresh tick).
+async function fallbackLandingBenchmarks(
+  snapshots: DbPortfolioSnapshot[],
+): Promise<LandingBenchmark[]> {
+  const prices = await getPricesFromRedis(['SPY']);
+  const spy = prices.get('SPY');
+  if (!spy || !(spy.current_price > 0)) return [];
+  const dayPct =
+    spy.previous_close > 0
+      ? ((spy.current_price - spy.previous_close) / spy.previous_close) * 100
+      : spy.change_percent;
+
+  const bench30d = snapshots.find((s) => (s.benchmark_30d_json?.length ?? 0) >= 2)?.benchmark_30d_json;
+  let thirtyDayPct: number | null = null;
+  let oneWeekPct: number | null = null;
+  if (bench30d && bench30d.length >= 2) {
+    const last = bench30d[bench30d.length - 1];
+    thirtyDayPct = last.percentChange;
+    const anchor = bench30d[Math.max(0, bench30d.length - 6)];
+    const baseFactor = 1 + anchor.percentChange / 100;
+    const lastFactor = 1 + last.percentChange / 100;
+    if (baseFactor > 0) oneWeekPct = (lastFactor / baseFactor - 1) * 100;
+  }
+
+  return [
+    {
+      ticker: 'SPY',
+      label: 'S&P 500',
+      dayChangePercent: Number.isFinite(dayPct) ? dayPct : null,
+      regularDayChangePercent: Number.isFinite(dayPct) ? dayPct : null,
+      oneWeekChangePercent: oneWeekPct,
+      regularOneWeekChangePercent: oneWeekPct,
+      thirtyDayChangePercent: thirtyDayPct,
+      regularThirtyDayChangePercent: thirtyDayPct,
+      athChangePercent: null,
+      regularAthChangePercent: null,
+      updatedAt: spy.updated_at,
+    },
+  ];
+}
+
 // A portfolio's 1D ("Top today") move is *unknown* — not flat — when every
 // market-priced holding is a once-daily fund (mutual fund / money market) whose
 // NAV hasn't repriced for today's session yet. The stale-NAV reset (see
@@ -740,7 +1023,7 @@ export default async function handler(
   // Set CORS headers
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') {
     res.status(200).end();
@@ -790,8 +1073,16 @@ export default async function handler(
     }
 
     if (req.method === 'GET') {
-      // List all portfolios with summary data from pre-computed snapshots
-      const loggedInAs = req.query.logged_in_as as string | undefined;
+      // List all portfolios with summary data from pre-computed snapshots.
+      // Viewer identity MUST come from a verified session token (never an
+      // unverified `logged_in_as` query param). Invalid/expired tokens degrade
+      // to an anonymous view so the public landing page never 401s.
+      const viewerToken =
+        extractBearerToken(req.headers.authorization) ??
+        (typeof req.query.token === 'string' && req.query.token ? req.query.token : null);
+      const viewerSession = viewerToken ? await verifySessionToken(viewerToken) : null;
+      const verifiedViewerId = viewerSession ? viewerSession.portfolioId.toLowerCase() : null;
+      const isViewerAdmin = viewerSession?.isAdmin ?? false;
 
       // Get portfolios - try Redis first, then DB
       let t0 = Date.now();
@@ -832,8 +1123,17 @@ export default async function handler(
       }
       const snapshotMap = new Map(snapshots.map((s) => [s.portfolio_id, s]));
       // From ATH states, built daily by the VM (ath.ts). A cold cache leaves
-      // the figures "—" until its next tick.
-      const athMap = (await getAthFromRedis(getCurrentTradingSessionRange().tradingDate)) ?? {};
+      // the figures "—" until its next tick. Landing benchmark par-lines are
+      // read alongside in parallel.
+      const [athMapRaw, cachedBenchmarks] = await Promise.all([
+        getAthFromRedis(getCurrentTradingSessionRange().tradingDate),
+        getLandingBenchmarksFromRedis(),
+      ]);
+      const athMap = athMapRaw ?? {};
+      const benchmarks =
+        cachedBenchmarks && cachedBenchmarks.length > 0
+          ? cachedBenchmarks
+          : await fallbackLandingBenchmarks(snapshots);
 
       // Build response with visibility checks.
       // Three cases per row:
@@ -843,11 +1143,14 @@ export default async function handler(
       //   full             — owner / allowed viewer → unchanged.
       const portfoliosWithSummary = await Promise.all(
         portfolios.map(async (portfolio) => {
-          const isOwner = loggedInAs?.toLowerCase() === portfolio.id.toLowerCase();
-          const isAllowed = loggedInAs ? await isAllowedViewer(portfolio.id, loggedInAs) : false;
+          const isOwner = verifiedViewerId === portfolio.id.toLowerCase();
+          const isAllowed = verifiedViewerId
+            ? await isAllowedViewer(portfolio.id, verifiedViewerId)
+            : false;
           const restricted =
-            (portfolio.visibility === 'private' && !isOwner) ||
-            (portfolio.visibility === 'selective' && !isOwner && !isAllowed);
+            !isViewerAdmin &&
+            ((portfolio.visibility === 'private' && !isOwner) ||
+              (portfolio.visibility === 'selective' && !isOwner && !isAllowed));
           // `?? true` tolerates Redis blobs cached before migration 010.
           const allocationPublic = portfolio.allocation_public ?? true;
           const hideAllValues = restricted && !allocationPublic;
@@ -921,6 +1224,19 @@ export default async function handler(
           const regularThirtyDayChange = reg30d.change;
           const regularThirtyDayChangePercent = reg30d.changePercent;
 
+          // 1W (trailing 7 calendar days) flow-adjusted metrics sliced from the
+          // same `history_30d_json` series — zero extra queries.
+          const ext1w = snapshot
+            ? computeOneWeekMetrics(snapshot.history_30d_json, snapshot.total_value)
+            : { change: null, changePercent: null, windowStart: null };
+          const reg1w = snapshot
+            ? computeOneWeekMetrics(snapshot.history_30d_json, regularTotalValue)
+            : { change: null, changePercent: null, windowStart: null };
+          const oneWeekChange = ext1w.change;
+          const oneWeekChangePercent = ext1w.changePercent;
+          const regularOneWeekChange = reg1w.change;
+          const regularOneWeekChangePercent = reg1w.changePercent;
+
           // From ATH, cash flows excluded: the cached history of TWR steps
           // plus today's trade-aware move (ath.ts). During overnight the ATH
           // baseline for the new trading date already includes the 4 p.m.
@@ -952,6 +1268,10 @@ export default async function handler(
               regularThirtyDayChange: null,
               regularThirtyDayChangePercent: null,
               thirtyDayWindowStart: null,
+              oneWeekChange: null,
+              oneWeekChangePercent: null,
+              regularOneWeekChange: null,
+              regularOneWeekChangePercent: null,
               athChange: null,
               athChangePercent: null,
               regularAthChange: null,
@@ -980,6 +1300,10 @@ export default async function handler(
               regularThirtyDayChange: null,
               regularThirtyDayChangePercent,
               thirtyDayWindowStart,
+              oneWeekChange: null,
+              oneWeekChangePercent,
+              regularOneWeekChange: null,
+              regularOneWeekChangePercent,
               athChange: null,
               athChangePercent: extAth.changePercent,
               regularAthChange: null,
@@ -1005,12 +1329,17 @@ export default async function handler(
               regularThirtyDayChange,
               regularThirtyDayChangePercent,
               thirtyDayWindowStart,
+              oneWeekChange,
+              oneWeekChangePercent,
+              regularOneWeekChange,
+              regularOneWeekChangePercent,
               athChange: extAth.change,
               athChangePercent: extAth.changePercent,
               regularAthChange: regAth.change,
               regularAthChangePercent: regAth.changePercent,
               dayChangeUnknown,
               regularDayChangeUnknown,
+              ...(isOwner && { topDrivers: computeOwnerTopDrivers(snapshot, hasPriorCloseBasis) }),
               lastUpdated: snapshot.updated_at,
             };
           }
@@ -1030,6 +1359,10 @@ export default async function handler(
             regularThirtyDayChange: null,
             regularThirtyDayChangePercent: null,
             thirtyDayWindowStart: null,
+            oneWeekChange: null,
+            oneWeekChangePercent: null,
+            regularOneWeekChange: null,
+            regularOneWeekChangePercent: null,
             athChange: null,
             athChangePercent: null,
             regularAthChange: null,
@@ -1052,6 +1385,8 @@ export default async function handler(
         maxPortfolios: MAX_PORTFOLIOS,
         canCreate: count < MAX_PORTFOLIOS,
         movers: computeMarketMovers(portfolios, snapshotMap),
+        benchmarks,
+        tickerCatalog: buildTickerCatalog(portfolios, snapshotMap),
         viewsToday,
       });
       return;

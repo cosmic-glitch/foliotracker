@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getPortfolio, getPortfolioSnapshot, getPortfolioDailyValues, authenticateRequest, isAllowedViewer, getShareLinkByToken, isShareLinkValid, type ShareLinkMode, type HistoryDataPoint } from './_lib/db.js';
+import { getPortfolio, getPortfolioSnapshot, getPortfolioDailyValues, authenticateRequest, verifySessionToken, extractBearerToken, isAllowedViewer, getShareLinkByToken, isShareLinkValid, type ShareLinkMode, type HistoryDataPoint } from './_lib/db.js';
 import { getSnapshotFromRedis, getPortfolioFromRedis, setPortfolioInRedis, type CachedPortfolio } from './_lib/redis.js';
 
 interface BenchmarkHistoryPoint {
@@ -24,7 +24,7 @@ export default async function handler(
   // Set CORS headers
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') {
     res.status(200).end();
@@ -41,7 +41,7 @@ export default async function handler(
     const interval = (req.query.interval as string) === '1m' ? '1m' : '1d';
     const token = req.query.token as string;
     const password = req.query.password as string;
-    const loggedInAs = (req.query.logged_in_as as string)?.toLowerCase();
+    const viewerToken = extractBearerToken(req.headers.authorization);
 
     if (!portfolioId) {
       res.status(400).json({ error: 'Portfolio ID is required' });
@@ -70,10 +70,15 @@ export default async function handler(
       return;
     }
 
-    // Handle visibility-based authentication
+    // Handle visibility-based authentication. Viewer identity comes strictly
+    // from a verified Bearer session token (never an unverified `logged_in_as`).
     const shareToken = req.query.share_token as string;
     let authResult = { authenticated: false, isAdmin: false };
     let shareLinkMode: ShareLinkMode | null = null;
+    const viewerSession = viewerToken ? await verifySessionToken(viewerToken) : null;
+    const verifiedViewerId = viewerSession ? viewerSession.portfolioId.toLowerCase() : null;
+    const viewerMatchesOwner =
+      !!viewerSession && (verifiedViewerId === portfolioId.toLowerCase() || viewerSession.isAdmin);
 
     if (shareToken) {
       const link = await getShareLinkByToken(shareToken);
@@ -89,6 +94,8 @@ export default async function handler(
         res.status(401).json({ error: 'Invalid password' });
         return;
       }
+    } else if (viewerMatchesOwner) {
+      authResult = { authenticated: true, isAdmin: viewerSession!.isAdmin };
     }
 
     // Mirror api/portfolio.ts gating: restricted viewers on allocation-public
@@ -98,7 +105,7 @@ export default async function handler(
     if (portfolio.visibility === 'private') {
       restricted = !authResult.authenticated;
     } else if (portfolio.visibility === 'selective') {
-      const isViewer = !!loggedInAs && (await isAllowedViewer(portfolioId, loggedInAs));
+      const isViewer = !!verifiedViewerId && (await isAllowedViewer(portfolioId, verifiedViewerId));
       restricted = !authResult.authenticated && !isViewer;
     }
     const allocationPublic = portfolio.allocation_public ?? true;

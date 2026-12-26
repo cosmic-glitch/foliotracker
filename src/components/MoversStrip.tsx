@@ -92,6 +92,10 @@ interface MoversStripProps {
   // renders, it replaces the session pill — its selected option already says
   // which session the rows are ranked by.
   headerAction?: ReactNode;
+  // Optional callback when the parent owns the shared TickerDetailModal (e.g.
+  // LandingPage unifying Movers, Pulse, Upcoming, and Drivers). When omitted,
+  // MoversStrip renders its own TickerDetailModal via `?t=`.
+  onOpenTicker?: (ticker: string) => void;
 }
 
 // How many movers the pill shows by default (one per row) — the collapsed size.
@@ -168,7 +172,7 @@ function holderLabel(m: MarketMover, visibleCount = m.holders.length): string {
 // filler. The server keeps the list populated (see computeMarketMovers). During
 // the very first load (no data yet) it instead holds its space with a skeleton,
 // so it doesn't pop in above the Users card and shove it down once data arrives.
-export function MoversStrip({ movers, isLoading, session, headerAction }: MoversStripProps) {
+export function MoversStrip({ movers, isLoading, session, headerAction, onOpenTicker }: MoversStripProps) {
   // Collapsed by default; the viewer can expand to the full qualified list and
   // collapse back. Only offered when the server returned more than DISPLAY_COUNT
   // (i.e. there are qualified movers beyond the default rows to reveal).
@@ -177,12 +181,13 @@ export function MoversStrip({ movers, isLoading, session, headerAction }: Movers
   const canExpand = movers.length > DISPLAY_COUNT;
   const shown = expanded && canExpand ? movers : movers.slice(0, DISPLAY_COUNT);
 
-  // Ticker detail panel, opened by clicking a ticker. URL state (`?t=`), the
-  // same mechanism HoldingsTable uses, so Back closes it. Looked up against the
-  // full list, not just the shown rows, so a deep link to a collapsed mover
-  // still resolves.
+  // Ticker detail panel, opened by clicking a ticker. When the parent supplies
+  // `onOpenTicker`, it owns the single modal instance; otherwise fall back to
+  // our own `?t=` param handling.
   const { openTicker, openDetail, closeDetail } = useTickerDetailParam();
-  const detailMover = openTicker ? movers.find((m) => m.ticker === openTicker) ?? null : null;
+  const handleOpenTicker = onOpenTicker ?? openDetail;
+  const detailMover =
+    !onOpenTicker && openTicker ? movers.find((m) => m.ticker === openTicker) ?? null : null;
 
   // Per-row ownership labels after fitting them to the flexible holders column.
   const [holderLabels, setHolderLabels] = useState<string[]>([]);
@@ -352,7 +357,7 @@ export function MoversStrip({ movers, isLoading, session, headerAction }: Movers
                 <Fragment key={mover.ticker}>
                   <button
                     type="button"
-                    onClick={() => openDetail(mover.ticker)}
+                    onClick={() => handleOpenTicker(mover.ticker)}
                     title={`${mover.ticker} price history & details`}
                     className="group/ticker inline-flex items-center gap-1 font-semibold text-accent hover:underline underline-offset-2 decoration-accent/50 text-sm md:text-[15px] whitespace-nowrap"
                   >

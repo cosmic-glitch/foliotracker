@@ -195,6 +195,16 @@ export async function createSession(
 
 type SessionRow = { portfolio_id: string; is_admin: boolean; expires_at: string };
 
+// Extract a session token from an `Authorization: Bearer <token>` header.
+export function extractBearerToken(
+  authHeader: string | string[] | undefined,
+): string | null {
+  const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+  if (!raw) return null;
+  const match = raw.match(/^Bearer\s+(\S+)$/i);
+  return match ? match[1] : null;
+}
+
 // Redis-cached (see the auth cache in redis.ts). Only valid sessions are
 // cached; expiry is re-checked on every read, so a cached row ages out on time.
 export async function verifySessionToken(token: string): Promise<SessionData | null> {
@@ -1280,6 +1290,9 @@ export interface SnapshotHolding {
   thirtyDayChange?: number | null;
   thirtyDayChangePercent?: number | null;
   thirtyDayAnchorPrice?: number | null;
+  // Trade-aware 7-calendar-day $ gain per tradeable holding (drives the
+  // landing page's signed-in personal attribution strip in 1W mode).
+  oneWeekChange?: number | null;
   isStatic: boolean;
   instrumentType: string;
   costBasis: number | null;

@@ -369,3 +369,41 @@ export async function isAthFinalizedInRedis(tradingDate: string): Promise<boolea
 export async function setAthFinalizedInRedis(tradingDate: string): Promise<void> {
   await redis.set(`${ATH_FINALIZED_PREFIX}${tradingDate}`, 1, { ex: ATH_TTL_SECONDS });
 }
+
+// ============================================
+// Landing-page benchmark par-lines (SPY / S&P 500)
+// ============================================
+
+export interface LandingBenchmark {
+  ticker: string;
+  label: string;
+  dayChangePercent: number | null;
+  regularDayChangePercent: number | null;
+  oneWeekChangePercent: number | null;
+  regularOneWeekChangePercent: number | null;
+  thirtyDayChangePercent: number | null;
+  regularThirtyDayChangePercent: number | null;
+  athChangePercent: number | null;
+  regularAthChangePercent: number | null;
+  updatedAt: string;
+}
+
+const LANDING_BENCHMARKS_KEY = 'landing_benchmarks:v1';
+const LANDING_BENCHMARKS_TTL_SECONDS = 4 * 24 * 60 * 60;
+
+export async function getLandingBenchmarksFromRedis(): Promise<LandingBenchmark[] | null> {
+  try {
+    return await redis.get<LandingBenchmark[]>(LANDING_BENCHMARKS_KEY);
+  } catch (error) {
+    console.error('Redis getLandingBenchmarks error:', error);
+    return null;
+  }
+}
+
+export async function setLandingBenchmarksInRedis(benchmarks: LandingBenchmark[]): Promise<void> {
+  try {
+    await redis.set(LANDING_BENCHMARKS_KEY, benchmarks, { ex: LANDING_BENCHMARKS_TTL_SECONDS });
+  } catch (error) {
+    console.error('Redis setLandingBenchmarks error:', error);
+  }
+}

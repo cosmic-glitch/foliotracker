@@ -88,6 +88,30 @@ async function renewIfStale(): Promise<void> {
   }
 }
 
+// Synchronously read the stored session token if present and unexpired.
+// Used by read hooks to send `Authorization: Bearer <token>` so the server
+// verifies viewer identity instead of trusting an unverified `logged_in_as`.
+export function getStoredLoginToken(): string | null {
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (!stored) return null;
+    const state = JSON.parse(stored);
+    if (isLegacyState(state) || !state.token) return null;
+    if (new Date(state.expiresAt) < new Date()) {
+      localStorage.removeItem(STORAGE_KEY);
+      return null;
+    }
+    return state.token;
+  } catch {
+    return null;
+  }
+}
+
+export function getLoginAuthHeaders(): Record<string, string> | undefined {
+  const token = getStoredLoginToken();
+  return token ? { Authorization: `Bearer ${token}` } : undefined;
+}
+
 export function useLoggedInPortfolio() {
   const [loggedInAs, setLoggedInAs] = useState<string | null>(readInitialLoggedInAs);
 
@@ -119,24 +143,7 @@ export function useLoggedInPortfolio() {
     setLoggedInAs(null);
   }, []);
 
-  const getToken = useCallback((): string | null => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const state = JSON.parse(stored);
-        if (isLegacyState(state)) return null;
-        // Check expiry
-        if (new Date(state.expiresAt) < new Date()) {
-          localStorage.removeItem(STORAGE_KEY);
-          return null;
-        }
-        return state.token;
-      }
-    } catch {
-      // Invalid stored data
-    }
-    return null;
-  }, []);
+  const getToken = useCallback((): string | null => getStoredLoginToken(), []);
 
   return {
     loggedInAs,

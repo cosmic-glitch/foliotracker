@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getMarketStatus } from '../lib/market-hours';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { logFeatureEvent } from '../hooks/useAnalytics';
 import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
+import { usePortfolioList, isDemoPortfolio } from '../hooks/usePortfolioList';
+import { canonicalTicker } from '../utils/equivalentTickers';
+import { AllocationBar } from './AllocationBar';
 import { X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine, ReferenceArea } from 'recharts';
@@ -359,6 +362,20 @@ export function TickerDetailModal({ subject: holding, onClose }: TickerDetailMod
   // opens from the landing movers strip record as the landing page.
   const { portfolioId } = useParams<{ portfolioId: string }>();
   const { loggedInAs } = useLoggedInPortfolio();
+  const portfolioList = usePortfolioList(loggedInAs, { passive: true });
+
+  const canonical = canonicalTicker(holding.ticker);
+  const catalogEntry = portfolioList.data?.tickerCatalog?.[canonical];
+  const groupHolders = useMemo(() => catalogEntry?.holders ?? [], [catalogEntry]);
+  const totalRealPortfolios = useMemo(
+    () => (portfolioList.data?.portfolios ?? []).filter((p) => !isDemoPortfolio(p)).length,
+    [portfolioList.data?.portfolios],
+  );
+  const maxGroupAlloc = useMemo(
+    () => groupHolders.reduce((m, h) => Math.max(m, h.allocation), 0),
+    [groupHolders],
+  );
+
   useEffect(() => {
     logFeatureEvent('modal:ticker', portfolioId, loggedInAs);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mount (= one open)
@@ -660,6 +677,43 @@ export function TickerDetailModal({ subject: holding, onClose }: TickerDetailMod
               </div>
             )}
           </section>
+
+          {/* Group ownership (allocation % only — zero dollar leakage). Reuses
+              the cached landing catalog so it opens instantly from any surface
+              and bridges into /compare?view=ticker without extra chrome on /. */}
+          {groupHolders.length > 0 && (
+            <section className="rounded-xl border border-border bg-background/50 px-3 py-2.5">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-text-secondary">
+                  Held by the group
+                  {totalRealPortfolios > 0 ? ` (${groupHolders.length}/${totalRealPortfolios})` : ''}
+                </h3>
+                <Link
+                  to={`/compare?view=ticker&ticker=${encodeURIComponent(canonical)}`}
+                  className="text-xs font-medium text-accent hover:underline whitespace-nowrap"
+                >
+                  Compare →
+                </Link>
+              </div>
+              <div className="space-y-1.5">
+                {groupHolders.map((h) => {
+                  const isMe = loggedInAs?.toLowerCase() === h.id.toLowerCase();
+                  return (
+                    <div key={h.id} className="grid grid-cols-[4rem_1fr] items-center gap-2">
+                      <span
+                        className={`text-xs font-semibold truncate ${
+                          isMe ? 'text-accent' : 'text-text-primary'
+                        }`}
+                      >
+                        {h.id.toUpperCase()}
+                      </span>
+                      <AllocationBar percent={h.allocation} maxPercent={maxGroupAlloc} />
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* Fundamentals (see fundamentalRows). No heading: it's the only
               stats block, so a label would just cost space. */}

@@ -651,15 +651,20 @@ export interface Actual30DResult {
   // earned while shares were held during the window). Empty when `points` is
   // empty (brand-new portfolio on Day 1).
   holdingChanges: Map<string, number>;
+  // Trade-aware trailing 7-calendar-day (1W) dollar gain/loss per tradeable
+  // ticker, accumulated over the same steps as `computeOneWeekMetrics`.
+  holdingChanges7d: Map<string, number>;
 }
 
 // Build the flow-adjusted 30D history series (with real actual dollar balances
-// on the chart) and per-holding trade-aware 30D dollar gains from
+// on the chart) and per-holding trade-aware 30D / 1W dollar gains from
 // portfolio_daily_values + today's live state. Returns empty when no completed
 // prior day exists yet (brand-new portfolio on Day 1).
 export function computeActual30DHistory(input: ComputeActual30DInput): Actual30DResult {
   const cutoff = getThirtyDayCutoffDate(input.tradingDate);
+  const oneWeekCutoff = shiftDateKey(input.tradingDate, -7);
   const holdingChanges = new Map<string, number>();
+  const holdingChanges7d = new Map<string, number>();
 
   // Completed prior trading days inside the 30-calendar-day window, ascending
   // and deduplicated by date.
@@ -670,7 +675,15 @@ export function computeActual30DHistory(input: ComputeActual30DInput): Actual30D
     }
   }
   const priorRows = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
-  if (priorRows.length === 0) return { points: [], holdingChanges };
+  if (priorRows.length === 0) return { points: [], holdingChanges, holdingChanges7d };
+
+  // Anchor index for 1W: latest completed prior day on/before tradingDate - 7d
+  // (falling back to index 0 when history is shorter than a week). Gains on
+  // steps strictly after this anchor date compose the 1W per-holding P&L.
+  let oneWeekAnchorIdx = 0;
+  for (let i = 0; i < priorRows.length; i++) {
+    if (priorRows[i].date <= oneWeekCutoff) oneWeekAnchorIdx = i;
+  }
 
   // Step 1: Chain daily TWR factors and per-ticker gains across completed prior days.
   const points: HistoryDataPoint[] = [];
@@ -709,6 +722,9 @@ export function computeActual30DHistory(input: ComputeActual30DInput): Actual30D
 
     for (const [ticker, gain] of tickerGains) {
       holdingChanges.set(ticker, (holdingChanges.get(ticker) ?? 0) + gain);
+      if (i > oneWeekAnchorIdx) {
+        holdingChanges7d.set(ticker, (holdingChanges7d.get(ticker) ?? 0) + gain);
+      }
     }
 
     const denom = prev.total_value + flowWeighted;
@@ -739,6 +755,7 @@ export function computeActual30DHistory(input: ComputeActual30DInput): Actual30D
 
   for (const [ticker, gain] of todayGains) {
     holdingChanges.set(ticker, (holdingChanges.get(ticker) ?? 0) + gain);
+    holdingChanges7d.set(ticker, (holdingChanges7d.get(ticker) ?? 0) + gain);
   }
 
   const todayDenom = lastPriorRow.total_value + todayFlowWeighted;
@@ -761,7 +778,7 @@ export function computeActual30DHistory(input: ComputeActual30DInput): Actual30D
     });
   }
 
-  return { points, holdingChanges };
+  return { points, holdingChanges, holdingChanges7d };
 }
 
 export interface ThirtyDayMetrics {
@@ -826,4 +843,77 @@ export function computeThirtyDayMetrics(
   const change = currentValue - anchor;
   const changePercent = (change / anchor) * 100;
   return { change, changePercent, windowStart };
+}
+
+// Flow-adjusted trailing 1-week (7 calendar days) metrics sliced directly from
+// `history_30d_json`. Because TWR factors multiply across steps, the sub-window
+// return from anchor index `k` through the latest prior close `n - 2` is simply
+// `(1 + cumReturn[n-2]) / (1 + cumReturn[k])`, then chained with today's live
+// step return; market P&L subtracts only the net flows that landed after `k`.
+export function computeOneWeekMetrics(
+  points: HistoryDataPoint[] | null | undefined,
+  currentValue: number,
+  windowDays = 7,
+): ThirtyDayMetrics {
+  if (!points || points.length < 2 || !Number.isFinite(currentValue)) {
+    return { change: null, changePercent: null, windowStart: null };
+  }
+
+  const last = points[points.length - 1];
+  const lastDate = last.date;
+  if (!lastDate || !/^\d{4}-\d{2}-\d{2}$/.test(lastDate)) {
+    return { change: null, changePercent: null, windowStart: null };
+  }
+  const cutoff = shiftDateKey(lastDate, -windowDays);
+
+  // Pick the latest completed prior day on/before `cutoff` (so a Friday close
+  // anchors to the prior Friday close); if history is shorter than 7 days,
+  // fall back to index 0 (still strictly before `last`).
+  let anchorIdx = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    if (points[i].date <= cutoff) anchorIdx = i;
+  }
+
+  const anchorPoint = points[anchorIdx];
+  const prev = points[points.length - 2];
+  const windowStart = anchorPoint.date ?? null;
+
+  if (
+    typeof anchorPoint.actualValue === 'number'
+    && typeof anchorPoint.cumReturn === 'number'
+    && typeof prev.actualValue === 'number'
+    && typeof prev.cumReturn === 'number'
+  ) {
+    let flowsAfterAnchor = 0;
+    for (let i = anchorIdx + 1; i < points.length; i++) {
+      flowsAfterAnchor += typeof points[i].netFlow === 'number' ? points[i].netFlow! : 0;
+    }
+
+    const change = currentValue - anchorPoint.actualValue - flowsAfterAnchor;
+
+    const baseFactor = 1 + anchorPoint.cumReturn;
+    const prevFactor = 1 + prev.cumReturn;
+    const priorSubFactor = baseFactor > 0 ? prevFactor / baseFactor : 1;
+
+    const todayFlow = typeof last.netFlow === 'number' ? last.netFlow : 0;
+    const todayWeighted = typeof last.flowWeighted === 'number' ? last.flowWeighted : todayFlow;
+    const denom = prev.actualValue + todayWeighted;
+    const todayReturn = denom > 0 ? (currentValue - prev.actualValue - todayFlow) / denom : 0;
+    const changePercent = Number.isFinite(todayReturn)
+      ? (priorSubFactor * Math.max(1 + todayReturn, 1e-4) - 1) * 100
+      : null;
+
+    return {
+      change: Number.isFinite(change) ? change : null,
+      changePercent: changePercent != null && Number.isFinite(changePercent) ? changePercent : null,
+      windowStart,
+    };
+  }
+
+  const anchorVal = anchorPoint.value;
+  if (anchorVal == null || anchorVal <= 0) {
+    return { change: null, changePercent: null, windowStart };
+  }
+  const change = currentValue - anchorVal;
+  return { change, changePercent: (change / anchorVal) * 100, windowStart };
 }

@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { getLoginAuthHeaders } from './useLoggedInPortfolio';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -39,9 +40,11 @@ async function fetchPortfolioHistory(
   url.searchParams.set('id', portfolioId);
   url.searchParams.set('range', 'all');
   if (token) url.searchParams.set('token', token);
-  if (loggedInAs) url.searchParams.set('logged_in_as', loggedInAs);
   if (shareToken) url.searchParams.set('share_token', shareToken);
-  const res = await fetch(url.toString(), { cache: 'no-store' });
+  const res = await fetch(url.toString(), {
+    cache: 'no-store',
+    headers: loggedInAs ? getLoginAuthHeaders() : undefined,
+  });
   if (res.status === 404) throw new Error('Portfolio not found');
   if (res.status === 401) throw new Error('Not authorized to view this portfolio');
   if (!res.ok) throw new Error('Failed to load portfolio history');

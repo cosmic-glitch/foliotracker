@@ -1,6 +1,47 @@
 import { useQuery } from '@tanstack/react-query';
-import type { MarketMover } from '../components/MoversStrip';
+import type { MarketMover, MoverFundamentals } from '../components/MoversStrip';
 import { getPollIntervalMs } from '../lib/market-hours';
+import { getLoginAuthHeaders } from './useLoggedInPortfolio';
+
+export interface PortfolioDriver {
+  ticker: string;
+  change: number;
+}
+
+export interface PortfolioTopDrivers {
+  day: PortfolioDriver[];
+  regularDay: PortfolioDriver[];
+  oneWeek: PortfolioDriver[];
+  regularOneWeek: PortfolioDriver[];
+  thirtyDay: PortfolioDriver[];
+  regularThirtyDay: PortfolioDriver[];
+}
+
+export interface LandingBenchmark {
+  ticker: string;
+  label: string;
+  dayChangePercent: number | null;
+  regularDayChangePercent: number | null;
+  oneWeekChangePercent: number | null;
+  regularOneWeekChangePercent: number | null;
+  thirtyDayChangePercent: number | null;
+  regularThirtyDayChangePercent: number | null;
+  athChangePercent: number | null;
+  regularAthChangePercent: number | null;
+  updatedAt?: string;
+}
+
+export interface TickerCatalogEntry {
+  ticker: string;
+  name: string;
+  instrumentType: string;
+  price: number;
+  previousClose: number;
+  regularPrice: number;
+  extendedPrice: number;
+  fundamentals: MoverFundamentals;
+  holders: Array<{ id: string; allocation: number }>;
+}
 
 // One row of the GET /api/portfolios response. Moved here from LandingPage so
 // the compare page shares the fetcher, the ['portfolios', …] cache entry, and
@@ -25,6 +66,12 @@ export interface Portfolio {
   regularThirtyDayChange: number | null;
   regularThirtyDayChangePercent: number | null;
   thirtyDayWindowStart: string | null;
+  // 1W (trailing 7 calendar days) flow-adjusted metrics sliced from
+  // history_30d_json. Optional for pre-deploy caches.
+  oneWeekChange?: number | null;
+  oneWeekChangePercent?: number | null;
+  regularOneWeekChange?: number | null;
+  regularOneWeekChangePercent?: number | null;
   // From ATH (api/_lib/ath.ts): market P&L / TWR drawdown since the
   // all-time high, cash flows excluded, ≤ 0. Null while the server's daily
   // cache is cold. Optional: absent from responses cached before it shipped.
@@ -32,6 +79,9 @@ export interface Portfolio {
   athChangePercent?: number | null;
   regularAthChange?: number | null;
   regularAthChangePercent?: number | null;
+  // Top 3 tradeable $ P&L drivers per horizon — populated ONLY for the
+  // signed-in owner's own portfolio row.
+  topDrivers?: PortfolioTopDrivers;
   is_private: boolean;
   visibility: 'public' | 'private' | 'selective';
   // When TRUE, restricted viewers still receive day-change % (no $ total).
@@ -52,22 +102,19 @@ export interface PortfoliosResponse {
   count: number;
   maxPortfolios: number;
   canCreate: boolean;
-  // Most-held tickers swinging ≥2% today; empty on quiet days. Two
-  // independently-ranked lists, one per price basis — the strip shows `extended`
-  // or `regular` depending on the effective Extended Hours state (see
-  // ExtendedHoursContext), matching the holdings table and totals.
+  // Impact-weighted movers today; empty on quiet days. Two independently-ranked
+  // lists, one per price basis — the strip shows `extended` or `regular`
+  // depending on the effective Extended Hours state (see ExtendedHoursContext).
   movers?: {
     regular: MarketMover[];
     extended: MarketMover[];
-    // Which basis `extended` is actually on: the extended-session-only move, or
-    // the regular list it falls back to while nothing has traded outside
-    // regular hours (see computeMarketMovers). Optional for pre-deploy caches
-    // (treated as the regular fallback ⇒ no session label).
     extendedBasis?: 'extended-only' | 'regular';
   };
-  // Total view events recorded site-wide today (Pacific day). Shown as a
-  // social-proof hook on the movers strip's tab row. Optional so older cached
-  // payloads degrade to no counter.
+  // Market benchmark par-lines (e.g. S&P 500) sorted inline in Users.
+  benchmarks?: LandingBenchmark[];
+  // Public metadata + group allocation % per held ticker across real portfolios.
+  tickerCatalog?: Record<string, TickerCatalogEntry>;
+  // Total view events recorded site-wide today (Pacific day).
   viewsToday?: number;
 }
 
@@ -75,10 +122,10 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
 export async function fetchPortfolios(loggedInAs: string | null): Promise<PortfoliosResponse> {
   const url = new URL(`${API_BASE_URL}/api/portfolios`, window.location.origin);
-  if (loggedInAs) {
-    url.searchParams.set('logged_in_as', loggedInAs);
-  }
-  const response = await fetch(url.toString(), { cache: 'no-store' });
+  const response = await fetch(url.toString(), {
+    cache: 'no-store',
+    headers: loggedInAs ? getLoginAuthHeaders() : undefined,
+  });
   if (!response.ok) throw new Error('Failed to fetch portfolios');
   return response.json();
 }

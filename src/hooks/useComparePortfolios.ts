@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { useQueries } from '@tanstack/react-query';
-import { useLoggedInPortfolio } from './useLoggedInPortfolio';
+import { useLoggedInPortfolio, getLoginAuthHeaders } from './useLoggedInPortfolio';
 import { useUnlockedPortfolios } from './useUnlockedPortfolios';
 import { portfolioKeys } from './usePortfolioData';
 import type { Holding } from '../types/portfolio';
@@ -27,8 +27,10 @@ async function fetchComparePortfolio(
   const url = new URL(`${API_BASE_URL}/api/portfolio`, window.location.origin);
   url.searchParams.set('id', id);
   if (token) url.searchParams.set('token', token);
-  if (loggedInAs) url.searchParams.set('logged_in_as', loggedInAs);
-  const response = await fetch(url.toString(), { cache: 'no-store' });
+  const response = await fetch(url.toString(), {
+    cache: 'no-store',
+    headers: loggedInAs ? getLoginAuthHeaders() : undefined,
+  });
   if (response.status === 404) {
     return { id, displayName: null, holdings: [], inaccessible: true, pending: false, lastUpdated: null };
   }

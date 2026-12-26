@@ -69,6 +69,21 @@ import {
 
 const BENCHMARK_TICKER = 'SPY';
 
+// Market indices displayed in the landing-page Users header pill row across
+// 1D, 1W, 30D, and From ATH. US indices use liquid ETFs (SPY/QQQ) for full
+// extended/23/5 overnight support; Asian cash indices (^KS11/^N225) use their
+// local cash-session quotes and skip US overnight rolling/intraday overrides.
+const LANDING_BENCHMARKS = [
+  { ticker: 'SPY', label: 'S&P 500', isCashIndex: false },
+  { ticker: 'QQQ', label: 'Nasdaq', isCashIndex: false },
+  { ticker: '^KS11', label: 'KOSPI', isCashIndex: true },
+  { ticker: '^N225', label: 'Nikkei', isCashIndex: true },
+] as const;
+
+const CASH_INDEX_BENCHMARK_TICKERS = new Set<string>(
+  LANDING_BENCHMARKS.filter((b) => b.isCashIndex).map((b) => b.ticker),
+);
+
 interface PriceData {
   currentPrice: number;
   previousClose: number;
@@ -942,8 +957,14 @@ export async function refreshAllSnapshots(): Promise<void> {
     for (const t of closedTodayTickers(rows, allHoldingsMap.get(portfolio.id) || [])) allTickers.add(t);
   }
 
-  // Add benchmark ticker
-  allTickers.add(BENCHMARK_TICKER);
+  // Track held tradeable tickers before adding landing benchmarks so we don't
+  // waste fundamentals lookups on unheld benchmark ETFs.
+  const nonBenchmarkTickers = new Set<string>(allTickers);
+
+  // Add landing benchmark tickers (includes BENCHMARK_TICKER / SPY)
+  for (const { ticker } of LANDING_BENCHMARKS) {
+    allTickers.add(ticker);
+  }
 
   const tickerArray = Array.from(allTickers);
   console.log(`Fetching quotes for ${tickerArray.length} tickers...`);
@@ -993,7 +1014,7 @@ export async function refreshAllSnapshots(): Promise<void> {
   }
 
   // Fetch fundamentals data (revenue, earnings, forward EPS, 52wk high)
-  const nonStaticTickers = Array.from(allTickers).filter(t => t !== BENCHMARK_TICKER);
+  const nonStaticTickers = Array.from(nonBenchmarkTickers);
   const fundamentalsMap = await fetchFundamentals(nonStaticTickers);
 
   // Fetch 30D historical data for all tickers (plus any tickers completely sold
@@ -1009,6 +1030,7 @@ export async function refreshAllSnapshots(): Promise<void> {
         staleTickers,
         cachedUpdatedAt,
         instrumentTypes,
+        CASH_INDEX_BENCHMARK_TICKERS,
       )
     : undefined;
   const tradingDate = sessionRange.tradingDate;
@@ -1102,10 +1124,12 @@ export async function refreshAllSnapshots(): Promise<void> {
     }
   }
 
-  // Fetch 1D intraday / overnight data for the current or most recent session.
+  // Fetch 1D intraday / overnight data for the current or most recent US session.
+  // Exclude local Asian cash indices (^KS11, ^N225) so their cash-session quotes
+  // aren't overwritten or queried against US intraday/BOATS windows.
   console.log(isOvernight(today) ? 'Fetching overnight quotes & bars...' : 'Fetching 1D intraday data...');
   const { regularPriceMap, intradayPrices } = await resolveSessionPricesAndIntraday({
-    tickerArray,
+    tickerArray: tickerArray.filter((t) => !CASH_INDEX_BENCHMARK_TICKERS.has(t)),
     extraOvernightTickers: OVERNIGHT_BENCHMARK_TICKERS,
     priceMap,
     quoteTimes,
@@ -1132,56 +1156,63 @@ export async function refreshAllSnapshots(): Promise<void> {
   })));
   console.log(`Updated price_cache for ${priceCacheUpdates.length} tickers`);
 
-  // Compute SPY benchmark
+  // Compute SPY benchmark history (for portfolio detail 30D comparison)
   const spyHistoricalPrices = historicalPrices.get(BENCHMARK_TICKER) || new Map();
   const benchmarkHistory = computeBenchmarkHistory(spyHistoricalPrices);
 
-  // Cache S&P 500 landing-page par-line metrics (1D, 1W, 30D, From ATH — both
-  // extended and regular bases) so api/portfolios.ts can sort it into Users.
-  const spyQuote = priceMap.get(BENCHMARK_TICKER);
-  const spyRegular = regularPriceMap.get(BENCHMARK_TICKER);
-  if (spyQuote && spyQuote.currentPrice > 0) {
-    const extPrice = spyQuote.currentPrice;
-    const regPrice =
-      spyRegular && spyRegular.currentPrice > 0 ? spyRegular.currentPrice : extPrice;
-    const pctMove = (to: number, from: number | null | undefined) =>
-      from != null && from > 0 ? ((to - from) / from) * 100 : null;
+  // Cache landing-page benchmark pill metrics (1D, 1W, 30D, From ATH — both
+  // extended and regular bases) for S&P 500, Nasdaq, KOSPI, and Nikkei.
+  const pctMove = (to: number, from: number | null | undefined) =>
+    from != null && from > 0 ? ((to - from) / from) * 100 : null;
+  const oneWeekCutoff = shiftDateKey(tradingDate, -7);
+  const benchmarkUpdatedAt = new Date().toISOString();
 
-    // 1D: during overnight, At Close uses priorPreviousClose (same as portfolios).
-    const regPrevClose = priorPreviousCloses?.get(BENCHMARK_TICKER) ?? spyQuote.previousClose;
-    const dayChangePercent = pctMove(extPrice, spyQuote.previousClose);
+  const landingBenchmarks: LandingBenchmark[] = [];
+  for (const { ticker, label, isCashIndex } of LANDING_BENCHMARKS) {
+    const quote = priceMap.get(ticker);
+    if (!quote || !(quote.currentPrice > 0)) continue;
+    const regular = isCashIndex ? undefined : regularPriceMap.get(ticker);
+    const extPrice = quote.currentPrice;
+    const regPrice = regular && regular.currentPrice > 0 ? regular.currentPrice : extPrice;
+
+    // 1D: US ETFs use priorPreviousClose for At Close during overnight; local
+    // Asian cash indices use their own live/settled cash-session change on both.
+    const regPrevClose = isCashIndex
+      ? quote.previousClose
+      : priorPreviousCloses?.get(ticker) ?? quote.previousClose;
+    const dayChangePercent = pctMove(extPrice, quote.previousClose);
     const regularDayChangePercent = pctMove(regPrice, regPrevClose);
 
     // 1W & 30D: match the same calendar cutoffs portfolios use.
-    const spyDates = Array.from(spyHistoricalPrices.keys())
+    const tickerHistorical = historicalPrices.get(ticker) || new Map<string, number>();
+    const dates = Array.from(tickerHistorical.keys())
       .filter((d) => d < tradingDate)
       .sort();
-    const oneWeekCutoff = shiftDateKey(tradingDate, -7);
     let oneWeekAnchor: number | null = null;
-    for (const d of spyDates) {
-      if (d <= oneWeekCutoff) oneWeekAnchor = spyHistoricalPrices.get(d) ?? oneWeekAnchor;
+    for (const d of dates) {
+      if (d <= oneWeekCutoff) oneWeekAnchor = tickerHistorical.get(d) ?? oneWeekAnchor;
     }
-    if (oneWeekAnchor == null && spyDates.length > 0) {
-      oneWeekAnchor = spyHistoricalPrices.get(spyDates[0]) ?? null;
+    if (oneWeekAnchor == null && dates.length > 0) {
+      oneWeekAnchor = tickerHistorical.get(dates[0]) ?? null;
     }
-    const thirtyDayAnchorDate = spyDates.find((d) => d >= thirtyDayCutoff) ?? spyDates[0];
+    const thirtyDayAnchorDate = dates.find((d) => d >= thirtyDayCutoff) ?? dates[0];
     const thirtyDayAnchor = thirtyDayAnchorDate
-      ? spyHistoricalPrices.get(thirtyDayAnchorDate) ?? null
+      ? tickerHistorical.get(thirtyDayAnchorDate) ?? null
       : null;
 
     // From ATH: highest split-adjusted price across Yahoo's 52-week high,
     // cached daily closes, and current prints (capped at 0% on fresh highs).
-    let peak = yahoo52WeekHighMap.get(BENCHMARK_TICKER) ?? 0;
-    for (const c of spyHistoricalPrices.values()) {
+    let peak = yahoo52WeekHighMap.get(ticker) ?? 0;
+    for (const c of tickerHistorical.values()) {
       if (c > peak) peak = c;
     }
     if (regPrice > peak) peak = regPrice;
     const athPct = (price: number) =>
       peak > 0 ? (price >= peak ? 0 : ((price - peak) / peak) * 100) : null;
 
-    const spyBenchmark: LandingBenchmark = {
-      ticker: BENCHMARK_TICKER,
-      label: 'S&P 500',
+    landingBenchmarks.push({
+      ticker,
+      label,
       dayChangePercent,
       regularDayChangePercent,
       oneWeekChangePercent: pctMove(extPrice, oneWeekAnchor),
@@ -1190,9 +1221,11 @@ export async function refreshAllSnapshots(): Promise<void> {
       regularThirtyDayChangePercent: pctMove(regPrice, thirtyDayAnchor),
       athChangePercent: athPct(extPrice),
       regularAthChangePercent: athPct(regPrice),
-      updatedAt: new Date().toISOString(),
-    };
-    await setLandingBenchmarksInRedis([spyBenchmark]);
+      updatedAt: benchmarkUpdatedAt,
+    });
+  }
+  if (landingBenchmarks.length > 0) {
+    await setLandingBenchmarksInRedis(landingBenchmarks);
   }
 
   // Get market status

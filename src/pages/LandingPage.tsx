@@ -223,38 +223,49 @@ interface PortfolioListRowProps {
   onOpenTicker?: (ticker: string) => void;
 }
 
-function BenchmarkListRow({
-  benchmark,
-  pct,
+// Distinct dot color per index (first three match BENCHMARK_COLORS in
+// src/lib/benchmarks.ts; violet rounds out the 4-pill single row).
+const BENCHMARK_DOT_COLOR: Record<string, string> = {
+  SPY: '#c98500',
+  QQQ: '#d55181',
+  '^KS11': '#0e9aa7',
+  '^N225': '#8b5cf6',
+};
+
+function BenchmarkPillsBar({
+  items,
 }: {
-  benchmark: LandingBenchmark;
-  pct: number;
+  items: { benchmark: LandingBenchmark; pct: number }[];
 }) {
-  const pctColor = pct >= 0 ? 'text-positive' : 'text-negative';
+  if (items.length === 0) return null;
   return (
-    // Mirrors PortfolioListRow's 4-column `justify-between` geometry (w-22 /
-    // w-28 / w-16 / w-4) so the % figure aligns on the exact same vertical rail
-    // at every viewport width. The label overflows rightward into the empty
-    // dollar slot, just as long handles do on PortfolioListRow.
     <div
-      className="flex items-center justify-between pl-3 pr-4 py-1.5 bg-accent/[0.06]"
-      aria-label={`${benchmark.label} benchmark ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`}
+      className="flex flex-nowrap items-center gap-1.5 px-3 py-2 border-b border-border bg-background/40 overflow-x-auto no-scrollbar"
+      aria-label="Market benchmarks"
     >
-      <span className="flex w-22 shrink-0 items-center gap-1.5">
-        <span className="text-xs font-semibold uppercase tracking-wide text-text-secondary whitespace-nowrap">
-          {benchmark.label}
-        </span>
-        <span className="px-1.5 py-[1px] rounded text-[10px] font-medium border border-border text-text-secondary whitespace-nowrap">
-          benchmark
-        </span>
-      </span>
-      <div className="w-28 shrink-0" aria-hidden />
-      <div className="w-16 shrink-0 text-right leading-tight">
-        <span className={`text-sm font-semibold leading-tight whitespace-nowrap tabular-nums ${pctColor}`}>
-          {pct >= 0 ? '+' : ''}{pct.toFixed(2)}%
-        </span>
-      </div>
-      <span className="w-4 shrink-0" aria-hidden />
+      {items.map(({ benchmark, pct }) => {
+        const pctColor = pct >= 0 ? 'text-positive' : 'text-negative';
+        const dotColor = BENCHMARK_DOT_COLOR[benchmark.ticker] ?? '#94a3b8';
+        return (
+          <span
+            key={benchmark.ticker}
+            aria-label={`${benchmark.label} ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`}
+            className="inline-flex shrink-0 items-center gap-1.5 px-2 sm:px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-semibold tabular-nums border border-border bg-card"
+          >
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: dotColor }}
+              aria-hidden
+            />
+            <span className="text-text-secondary font-medium whitespace-nowrap">
+              {benchmark.label}
+            </span>
+            <span className={`whitespace-nowrap ${pctColor}`}>
+              {pct >= 0 ? '+' : ''}{pct.toFixed(2)}%
+            </span>
+          </span>
+        );
+      })}
     </div>
   );
 }
@@ -632,45 +643,20 @@ export function LandingPage() {
   // when at least two rows qualify — a leaderboard of one isn't a leaderboard.
   const rankedCount = Object.keys(rankById).length;
 
-  // Interleave benchmark par-lines (e.g. S&P 500) into the ranked slice of
-  // `portfolios` strictly by % desc, without affecting portfolio ranks/medals.
+  // Market benchmarks (S&P 500, Nasdaq, KOSPI, Nikkei) rendered as a single-row
+  // paired-pills header bar inside the Users card, preserving fixed index order
+  // so pills never jump horizontally across horizons or intraday ticks.
   const landingBenchmarks = data?.benchmarks;
   const tickerCatalog = data?.tickerCatalog;
 
-  const boardItems = useMemo(() => {
-    const activeBenchmarks = (landingBenchmarks ?? [])
+  const activeBenchmarks = useMemo(() => {
+    return (landingBenchmarks ?? [])
       .map((benchmark) => ({
         benchmark,
         pct: getBenchmarkChangePercent(benchmark, showExtendedHours, timeframe),
       }))
-      .filter((b): b is { benchmark: LandingBenchmark; pct: number } => b.pct !== null)
-      .sort((a, b) => b.pct - a.pct);
-
-    type BoardItem =
-      | { kind: 'portfolio'; portfolio: Portfolio }
-      | { kind: 'benchmark'; benchmark: LandingBenchmark; pct: number };
-
-    const items: BoardItem[] = [];
-    let bIdx = 0;
-    for (const portfolio of portfolios) {
-      const metric = getRankMetric(portfolio, showExtendedHours, timeframe);
-      // Place any benchmarks beating this row (or all remaining benchmarks
-      // before unranked/demo rows) ahead of it.
-      while (
-        bIdx < activeBenchmarks.length &&
-        (metric === null || activeBenchmarks[bIdx].pct > metric)
-      ) {
-        items.push({ kind: 'benchmark', ...activeBenchmarks[bIdx] });
-        bIdx++;
-      }
-      items.push({ kind: 'portfolio', portfolio });
-    }
-    while (bIdx < activeBenchmarks.length) {
-      items.push({ kind: 'benchmark', ...activeBenchmarks[bIdx] });
-      bIdx++;
-    }
-    return items;
-  }, [portfolios, landingBenchmarks, showExtendedHours, timeframe]);
+      .filter((b): b is { benchmark: LandingBenchmark; pct: number } => b.pct !== null);
+  }, [landingBenchmarks, showExtendedHours, timeframe]);
 
   // Known tickers for Pulse inline linking + signed-in user's own allocations
   // for Upcoming earnings "You X%" chips, both derived from `tickerCatalog`.
@@ -896,19 +882,10 @@ export function LandingPage() {
                   No portfolios yet. Be the first to create one!
                 </div>
               ) : (
-                <div className="divide-y divide-border">
-                    {boardItems.map((item) => {
-                      if (item.kind === 'benchmark') {
-                        return (
-                          <BenchmarkListRow
-                            key={`bench:${item.benchmark.ticker}`}
-                            benchmark={item.benchmark}
-                            pct={item.pct}
-                          />
-                        );
-                      }
-
-                      const portfolio = item.portfolio;
+                <>
+                  <BenchmarkPillsBar items={activeBenchmarks} />
+                  <div className="divide-y divide-border">
+                    {portfolios.map((portfolio) => {
                       const isRestricted =
                         portfolio.visibility !== 'public' && portfolio.totalValue === null;
                       const restrictedAllocOnly = isRestricted && portfolio.allocation_public;
@@ -943,7 +920,8 @@ export function LandingPage() {
                         />
                       );
                     })}
-                </div>
+                  </div>
+                </>
               )}
               </div>
             </div>

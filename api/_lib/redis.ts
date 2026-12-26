@@ -371,7 +371,7 @@ export async function setAthFinalizedInRedis(tradingDate: string): Promise<void>
 }
 
 // ============================================
-// Landing-page benchmark par-lines (SPY / S&P 500)
+// Landing-page benchmark pills (SPY, QQQ, ^KS11, ^N225)
 // ============================================
 
 export interface LandingBenchmark {

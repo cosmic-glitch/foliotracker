@@ -22,8 +22,8 @@ export interface OvernightQuote {
 }
 
 // Benchmarks sampled alongside portfolio holdings so the 1D benchmark overlay
-// (VOO/QQQ defaults in BenchmarksContext) and SPY header metric have matching
-// overnight bars.
+// (VOO/QQQ defaults in BenchmarksContext) and US landing-page benchmark pills
+// (SPY, QQQ) have matching overnight bars.
 export const OVERNIGHT_BENCHMARK_TICKERS = ['SPY', 'VOO', 'QQQ'] as const;
 
 // Yahoo's edge rate-limits certain over-used Chrome UA strings on
@@ -508,11 +508,12 @@ export function rollOvernightPreviousClose<T extends OvernightPriceEntry>(
   staleTickers: ReadonlySet<string> = new Set(),
   cachedUpdatedAt: ReadonlyMap<string, number> = new Map(),
   instrumentTypes: ReadonlyMap<string, string> = new Map(),
+  skipTickers: ReadonlySet<string> = new Set(),
 ): Map<string, number> {
   const priorPreviousCloses = new Map<string, number>();
 
   for (const [ticker, price] of priceMap.entries()) {
-    if (instrumentTypes.get(ticker) === 'Crypto') continue;
+    if (instrumentTypes.get(ticker) === 'Crypto' || skipTickers.has(ticker)) continue;
 
     if (staleTickers.has(ticker)) {
       const updatedAt = cachedUpdatedAt.get(ticker);

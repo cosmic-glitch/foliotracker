@@ -110,7 +110,7 @@ export interface PortfoliosResponse {
     extended: MarketMover[];
     extendedBasis?: 'extended-only' | 'regular';
   };
-  // Market benchmark par-lines (e.g. S&P 500) sorted inline in Users.
+  // Market benchmark pills (S&P 500, Nasdaq, KOSPI, Nikkei) shown in the Users header bar.
   benchmarks?: LandingBenchmark[];
   // Public metadata + group allocation % per held ticker across real portfolios.
   tickerCatalog?: Record<string, TickerCatalogEntry>;

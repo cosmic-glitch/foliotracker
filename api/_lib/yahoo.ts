@@ -74,7 +74,7 @@ function mapYahooQuoteType(instrumentType: string | undefined, name: string): st
 async function getYahooSymbolInfo(symbol: string): Promise<SymbolInfo | null> {
   try {
     const response = await fetch(
-      `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?interval=1d&range=1d`,
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1d`,
       { headers: { 'User-Agent': 'Mozilla/5.0' } }
     );
 
@@ -102,7 +102,7 @@ async function getYahooQuote(symbol: string): Promise<Quote | null> {
   try {
     return await withRetry(async () => {
       const response = await fetch(
-        `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?interval=1d&range=1d`,
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1d`,
         { headers: { 'User-Agent': 'Mozilla/5.0' } }
       );
 
@@ -251,7 +251,7 @@ export async function getHistoricalData(
         const period1 = Math.floor(from.getTime() / 1000);
         const period2 = Math.floor(to.getTime() / 1000);
         const prePostParam = includePrePost ? '&includePrePost=true' : '';
-        const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?period1=${period1}&period2=${period2}&interval=1m${prePostParam}`;
+        const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?period1=${period1}&period2=${period2}&interval=1m${prePostParam}`;
 
         const response = await fetch(yahooUrl, {
           headers: { 'User-Agent': 'Mozilla/5.0' },
@@ -293,7 +293,7 @@ export async function getHistoricalData(
         // Daily historical - use Yahoo Finance
         const period1 = Math.floor(from.getTime() / 1000);
         const period2 = Math.floor(to.getTime() / 1000);
-        const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?period1=${period1}&period2=${period2}&interval=1d`;
+        const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?period1=${period1}&period2=${period2}&interval=1d`;
 
         const response = await fetch(yahooUrl, {
           headers: { 'User-Agent': 'Mozilla/5.0' },

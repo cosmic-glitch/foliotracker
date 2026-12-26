@@ -932,47 +932,57 @@ function computeOwnerTopDrivers(
   };
 }
 
-// Fallback S&P 500 landing benchmark built from Redis `price:SPY` + any
-// snapshot's `benchmark_30d_json` when `landing_benchmarks:v1` is cold (e.g.
+// Fallback landing benchmarks built from Redis `price:*` (+ any snapshot's
+// `benchmark_30d_json` for SPY) when `landing_benchmarks:v1` is cold (e.g.
 // immediately after deploy before the next VM refresh tick).
+const FALLBACK_LANDING_BENCHMARKS = [
+  { ticker: 'SPY', label: 'S&P 500' },
+  { ticker: 'QQQ', label: 'Nasdaq' },
+  { ticker: '^KS11', label: 'KOSPI' },
+  { ticker: '^N225', label: 'Nikkei' },
+] as const;
+
 async function fallbackLandingBenchmarks(
   snapshots: DbPortfolioSnapshot[],
 ): Promise<LandingBenchmark[]> {
-  const prices = await getPricesFromRedis(['SPY']);
-  const spy = prices.get('SPY');
-  if (!spy || !(spy.current_price > 0)) return [];
-  const dayPct =
-    spy.previous_close > 0
-      ? ((spy.current_price - spy.previous_close) / spy.previous_close) * 100
-      : spy.change_percent;
+  const prices = await getPricesFromRedis(FALLBACK_LANDING_BENCHMARKS.map((b) => b.ticker));
 
   const bench30d = snapshots.find((s) => (s.benchmark_30d_json?.length ?? 0) >= 2)?.benchmark_30d_json;
-  let thirtyDayPct: number | null = null;
-  let oneWeekPct: number | null = null;
+  let spyThirtyDayPct: number | null = null;
+  let spyOneWeekPct: number | null = null;
   if (bench30d && bench30d.length >= 2) {
     const last = bench30d[bench30d.length - 1];
-    thirtyDayPct = last.percentChange;
+    spyThirtyDayPct = last.percentChange;
     const anchor = bench30d[Math.max(0, bench30d.length - 6)];
     const baseFactor = 1 + anchor.percentChange / 100;
     const lastFactor = 1 + last.percentChange / 100;
-    if (baseFactor > 0) oneWeekPct = (lastFactor / baseFactor - 1) * 100;
+    if (baseFactor > 0) spyOneWeekPct = (lastFactor / baseFactor - 1) * 100;
   }
 
-  return [
-    {
-      ticker: 'SPY',
-      label: 'S&P 500',
+  const out: LandingBenchmark[] = [];
+  for (const { ticker, label } of FALLBACK_LANDING_BENCHMARKS) {
+    const quote = prices.get(ticker);
+    if (!quote || !(quote.current_price > 0)) continue;
+    const dayPct =
+      quote.previous_close > 0
+        ? ((quote.current_price - quote.previous_close) / quote.previous_close) * 100
+        : quote.change_percent;
+    const isSpy = ticker === 'SPY';
+    out.push({
+      ticker,
+      label,
       dayChangePercent: Number.isFinite(dayPct) ? dayPct : null,
       regularDayChangePercent: Number.isFinite(dayPct) ? dayPct : null,
-      oneWeekChangePercent: oneWeekPct,
-      regularOneWeekChangePercent: oneWeekPct,
-      thirtyDayChangePercent: thirtyDayPct,
-      regularThirtyDayChangePercent: thirtyDayPct,
+      oneWeekChangePercent: isSpy ? spyOneWeekPct : null,
+      regularOneWeekChangePercent: isSpy ? spyOneWeekPct : null,
+      thirtyDayChangePercent: isSpy ? spyThirtyDayPct : null,
+      regularThirtyDayChangePercent: isSpy ? spyThirtyDayPct : null,
       athChangePercent: null,
       regularAthChangePercent: null,
-      updatedAt: spy.updated_at,
-    },
-  ];
+      updatedAt: quote.updated_at,
+    });
+  }
+  return out;
 }
 
 // A portfolio's 1D ("Top today") move is *unknown* — not flat — when every

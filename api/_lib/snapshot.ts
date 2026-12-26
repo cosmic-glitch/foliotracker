@@ -69,20 +69,12 @@ import {
 
 const BENCHMARK_TICKER = 'SPY';
 
-// Market indices displayed in the landing-page Users header pill row across
-// 1D, 1W, 30D, and From ATH. US indices use liquid ETFs (SPY/QQQ) for full
-// extended/23/5 overnight support; Asian cash indices (^KS11/^N225) use their
-// local cash-session quotes and skip US overnight rolling/intraday overrides.
+// Market index ETFs displayed in the landing-page Users 2-cell header strip
+// across 1D, 1W, 30D, and From ATH (regular + extended/23/5 overnight hours).
 const LANDING_BENCHMARKS = [
-  { ticker: 'SPY', label: 'S&P 500', isCashIndex: false },
-  { ticker: 'QQQ', label: 'Nasdaq', isCashIndex: false },
-  { ticker: '^KS11', label: 'KOSPI', isCashIndex: true },
-  { ticker: '^N225', label: 'Nikkei', isCashIndex: true },
+  { ticker: 'SPY', label: 'S&P 500' },
+  { ticker: 'QQQ', label: 'Nasdaq' },
 ] as const;
-
-const CASH_INDEX_BENCHMARK_TICKERS = new Set<string>(
-  LANDING_BENCHMARKS.filter((b) => b.isCashIndex).map((b) => b.ticker),
-);
 
 interface PriceData {
   currentPrice: number;
@@ -1030,7 +1022,6 @@ export async function refreshAllSnapshots(): Promise<void> {
         staleTickers,
         cachedUpdatedAt,
         instrumentTypes,
-        CASH_INDEX_BENCHMARK_TICKERS,
       )
     : undefined;
   const tradingDate = sessionRange.tradingDate;
@@ -1124,12 +1115,10 @@ export async function refreshAllSnapshots(): Promise<void> {
     }
   }
 
-  // Fetch 1D intraday / overnight data for the current or most recent US session.
-  // Exclude local Asian cash indices (^KS11, ^N225) so their cash-session quotes
-  // aren't overwritten or queried against US intraday/BOATS windows.
+  // Fetch 1D intraday / overnight data for the current or most recent session.
   console.log(isOvernight(today) ? 'Fetching overnight quotes & bars...' : 'Fetching 1D intraday data...');
   const { regularPriceMap, intradayPrices } = await resolveSessionPricesAndIntraday({
-    tickerArray: tickerArray.filter((t) => !CASH_INDEX_BENCHMARK_TICKERS.has(t)),
+    tickerArray,
     extraOvernightTickers: OVERNIGHT_BENCHMARK_TICKERS,
     priceMap,
     quoteTimes,
@@ -1160,26 +1149,23 @@ export async function refreshAllSnapshots(): Promise<void> {
   const spyHistoricalPrices = historicalPrices.get(BENCHMARK_TICKER) || new Map();
   const benchmarkHistory = computeBenchmarkHistory(spyHistoricalPrices);
 
-  // Cache landing-page benchmark pill metrics (1D, 1W, 30D, From ATH — both
-  // extended and regular bases) for S&P 500, Nasdaq, KOSPI, and Nikkei.
+  // Cache landing-page benchmark strip metrics (1D, 1W, 30D, From ATH — both
+  // extended and regular bases) for S&P 500 and Nasdaq.
   const pctMove = (to: number, from: number | null | undefined) =>
     from != null && from > 0 ? ((to - from) / from) * 100 : null;
   const oneWeekCutoff = shiftDateKey(tradingDate, -7);
   const benchmarkUpdatedAt = new Date().toISOString();
 
   const landingBenchmarks: LandingBenchmark[] = [];
-  for (const { ticker, label, isCashIndex } of LANDING_BENCHMARKS) {
+  for (const { ticker, label } of LANDING_BENCHMARKS) {
     const quote = priceMap.get(ticker);
     if (!quote || !(quote.currentPrice > 0)) continue;
-    const regular = isCashIndex ? undefined : regularPriceMap.get(ticker);
+    const regular = regularPriceMap.get(ticker);
     const extPrice = quote.currentPrice;
     const regPrice = regular && regular.currentPrice > 0 ? regular.currentPrice : extPrice;
 
-    // 1D: US ETFs use priorPreviousClose for At Close during overnight; local
-    // Asian cash indices use their own live/settled cash-session change on both.
-    const regPrevClose = isCashIndex
-      ? quote.previousClose
-      : priorPreviousCloses?.get(ticker) ?? quote.previousClose;
+    // 1D: during overnight, At Close uses priorPreviousClose (same as portfolios).
+    const regPrevClose = priorPreviousCloses?.get(ticker) ?? quote.previousClose;
     const dayChangePercent = pctMove(extPrice, quote.previousClose);
     const regularDayChangePercent = pctMove(regPrice, regPrevClose);
 

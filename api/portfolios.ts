@@ -938,8 +938,6 @@ function computeOwnerTopDrivers(
 const FALLBACK_LANDING_BENCHMARKS = [
   { ticker: 'SPY', label: 'S&P 500' },
   { ticker: 'QQQ', label: 'Nasdaq' },
-  { ticker: '^KS11', label: 'KOSPI' },
-  { ticker: '^N225', label: 'Nikkei' },
 ] as const;
 
 async function fallbackLandingBenchmarks(

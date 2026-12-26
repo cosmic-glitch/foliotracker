@@ -223,47 +223,48 @@ interface PortfolioListRowProps {
   onOpenTicker?: (ticker: string) => void;
 }
 
-// Distinct dot color per index (first three match BENCHMARK_COLORS in
-// src/lib/benchmarks.ts; violet rounds out the 4-pill single row).
+// Distinct dot color per index ETF (matches BENCHMARK_COLORS in
+// src/lib/benchmarks.ts).
 const BENCHMARK_DOT_COLOR: Record<string, string> = {
   SPY: '#c98500',
   QQQ: '#d55181',
-  '^KS11': '#0e9aa7',
-  '^N225': '#8b5cf6',
 };
 
-function BenchmarkPillsBar({
+function BenchmarkStrip({
   items,
 }: {
   items: { benchmark: LandingBenchmark; pct: number }[];
 }) {
   if (items.length === 0) return null;
+  const colsClass = items.length === 1 ? 'grid-cols-1' : 'grid-cols-2 divide-x divide-border';
   return (
     <div
-      className="flex flex-nowrap items-center gap-1.5 px-3 py-2 border-b border-border bg-background/40 overflow-x-auto no-scrollbar"
+      className={`grid ${colsClass} border-b border-border bg-background/40 text-xs tabular-nums`}
       aria-label="Market benchmarks"
     >
       {items.map(({ benchmark, pct }) => {
         const pctColor = pct >= 0 ? 'text-positive' : 'text-negative';
         const dotColor = BENCHMARK_DOT_COLOR[benchmark.ticker] ?? '#94a3b8';
         return (
-          <span
+          <div
             key={benchmark.ticker}
             aria-label={`${benchmark.label} ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`}
-            className="inline-flex shrink-0 items-center gap-1.5 px-2 sm:px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-semibold tabular-nums border border-border bg-card"
+            className="flex items-center justify-between gap-2 px-3 py-1.5 min-w-0"
           >
-            <span
-              className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: dotColor }}
-              aria-hidden
-            />
-            <span className="text-text-secondary font-medium whitespace-nowrap">
-              {benchmark.label}
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: dotColor }}
+                aria-hidden
+              />
+              <span className="text-text-secondary font-medium whitespace-nowrap truncate">
+                {benchmark.label}
+              </span>
             </span>
-            <span className={`whitespace-nowrap ${pctColor}`}>
+            <span className={`font-semibold whitespace-nowrap ${pctColor}`}>
               {pct >= 0 ? '+' : ''}{pct.toFixed(2)}%
             </span>
-          </span>
+          </div>
         );
       })}
     </div>
@@ -643,9 +644,8 @@ export function LandingPage() {
   // when at least two rows qualify — a leaderboard of one isn't a leaderboard.
   const rankedCount = Object.keys(rankById).length;
 
-  // Market benchmarks (S&P 500, Nasdaq, KOSPI, Nikkei) rendered as a single-row
-  // paired-pills header bar inside the Users card, preserving fixed index order
-  // so pills never jump horizontally across horizons or intraday ticks.
+  // Market benchmarks (S&P 500, Nasdaq) rendered as a compact 2-cell header
+  // strip inside the Users card, preserving fixed order across horizons.
   const landingBenchmarks = data?.benchmarks;
   const tickerCatalog = data?.tickerCatalog;
 
@@ -883,7 +883,7 @@ export function LandingPage() {
                 </div>
               ) : (
                 <>
-                  <BenchmarkPillsBar items={activeBenchmarks} />
+                  <BenchmarkStrip items={activeBenchmarks} />
                   <div className="divide-y divide-border">
                     {portfolios.map((portfolio) => {
                       const isRestricted =

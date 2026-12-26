@@ -508,12 +508,11 @@ export function rollOvernightPreviousClose<T extends OvernightPriceEntry>(
   staleTickers: ReadonlySet<string> = new Set(),
   cachedUpdatedAt: ReadonlyMap<string, number> = new Map(),
   instrumentTypes: ReadonlyMap<string, string> = new Map(),
-  skipTickers: ReadonlySet<string> = new Set(),
 ): Map<string, number> {
   const priorPreviousCloses = new Map<string, number>();
 
   for (const [ticker, price] of priceMap.entries()) {
-    if (instrumentTypes.get(ticker) === 'Crypto' || skipTickers.has(ticker)) continue;
+    if (instrumentTypes.get(ticker) === 'Crypto') continue;
 
     if (staleTickers.has(ticker)) {
       const updatedAt = cachedUpdatedAt.get(ticker);

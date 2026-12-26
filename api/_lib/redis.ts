@@ -371,7 +371,7 @@ export async function setAthFinalizedInRedis(tradingDate: string): Promise<void>
 }
 
 // ============================================
-// Landing-page benchmark pills (SPY, QQQ, ^KS11, ^N225)
+// Landing-page benchmark strip (SPY, QQQ)
 // ============================================
 
 export interface LandingBenchmark {

@@ -74,14 +74,31 @@ function formatPulseTime(iso: string): string {
 // older than its last entry. While browsing, the 5-minute refetch of the latest
 // doesn't move you; "Latest" gains a dot when a newer pulse has landed. Not
 // persisted — a reload starts at the latest.
+// Distinct dot color per index ETF (matches BENCHMARK_COLORS in
+// src/lib/benchmarks.ts).
+const BENCHMARK_DOT_COLOR: Record<string, string> = {
+  SPY: '#c98500',
+  QQQ: '#d55181',
+};
+
+export interface PulseBenchmarkItem {
+  ticker: string;
+  label: string;
+  pct: number;
+}
+
 export function MarketPulse({
   latest,
   knownTickers,
   onOpenTicker,
+  benchmarks,
+  benchmarkBasisLabel,
 }: {
   latest: PulsePage | undefined;
   knownTickers?: ReadonlySet<string>;
   onOpenTicker?: (ticker: string) => void;
+  benchmarks?: PulseBenchmarkItem[];
+  benchmarkBasisLabel?: string;
 }) {
   const [trail, setTrail] = useState<string[]>([]);
   const browsing = trail.length > 0;
@@ -103,6 +120,9 @@ export function MarketPulse({
   if (!pulse) return null;
 
   const newerArrived = browsing && latest?.pulse?.generatedAt !== trail[0];
+  // Only show live index moves on the latest pulse — paging back to an older
+  // historical pulse shouldn't stamp today's figures beneath yesterday's copy.
+  const showBenchmarks = !browsing && !!benchmarks && benchmarks.length > 0;
   const navButton =
     'p-1 rounded-md text-text-secondary hover:text-text-primary disabled:opacity-30 disabled:pointer-events-none';
 
@@ -172,6 +192,43 @@ export function MarketPulse({
             {formatPulseTime(pulse.generatedAt)}
           </span>
         </p>
+        {showBenchmarks && (
+          <div
+            aria-label="Market benchmarks"
+            className="mt-2.5 pt-2 border-t border-border flex items-center justify-between gap-2 text-xs tabular-nums"
+          >
+            <div className="flex items-center gap-x-3.5 gap-y-1 min-w-0 flex-wrap">
+              {benchmarks.map((b) => {
+                const pctColor = b.pct >= 0 ? 'text-positive' : 'text-negative';
+                const dotColor = BENCHMARK_DOT_COLOR[b.ticker] ?? '#94a3b8';
+                return (
+                  <span
+                    key={b.ticker}
+                    aria-label={`${b.label} ${b.pct >= 0 ? '+' : ''}${b.pct.toFixed(2)}%`}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: dotColor }}
+                      aria-hidden
+                    />
+                    <span className="text-text-secondary font-medium">
+                      {b.label}
+                    </span>
+                    <span className={`font-semibold ${pctColor}`}>
+                      {b.pct >= 0 ? '+' : ''}{b.pct.toFixed(2)}%
+                    </span>
+                  </span>
+                );
+              })}
+            </div>
+            {benchmarkBasisLabel && (
+              <span className="text-text-secondary whitespace-nowrap shrink-0">
+                {benchmarkBasisLabel}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

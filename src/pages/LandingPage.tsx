@@ -18,7 +18,6 @@ import {
   isDemoPortfolio,
   type Portfolio,
   type PortfolioDriver,
-  type LandingBenchmark,
   type TickerCatalogEntry,
 } from '../hooks/usePortfolioList';
 import { useLoggedInPortfolio } from '../hooks/useLoggedInPortfolio';
@@ -83,23 +82,6 @@ function getDisplayChangePercent(
   return showExtendedHours
     ? (p.dayChangePercent ?? 0)
     : (p.regularDayChangePercent ?? p.dayChangePercent ?? 0);
-}
-
-function getBenchmarkChangePercent(
-  b: LandingBenchmark,
-  showExtendedHours: boolean,
-  timeframe: RowView,
-): number | null {
-  if (timeframe === '1w') {
-    return (showExtendedHours ? b.oneWeekChangePercent : b.regularOneWeekChangePercent ?? b.oneWeekChangePercent) ?? null;
-  }
-  if (timeframe === '30d') {
-    return (showExtendedHours ? b.thirtyDayChangePercent : b.regularThirtyDayChangePercent ?? b.thirtyDayChangePercent) ?? null;
-  }
-  if (timeframe === 'ath') {
-    return (showExtendedHours ? b.athChangePercent : b.regularAthChangePercent ?? b.athChangePercent) ?? null;
-  }
-  return (showExtendedHours ? b.dayChangePercent : b.regularDayChangePercent ?? b.dayChangePercent) ?? null;
 }
 
 function getOwnerDrivers(
@@ -221,54 +203,6 @@ interface PortfolioListRowProps {
   // other row). Tapping a chip opens TickerDetailModal without leaving /.
   drivers?: PortfolioDriver[];
   onOpenTicker?: (ticker: string) => void;
-}
-
-// Distinct dot color per index ETF (matches BENCHMARK_COLORS in
-// src/lib/benchmarks.ts).
-const BENCHMARK_DOT_COLOR: Record<string, string> = {
-  SPY: '#c98500',
-  QQQ: '#d55181',
-};
-
-function BenchmarkStrip({
-  items,
-}: {
-  items: { benchmark: LandingBenchmark; pct: number }[];
-}) {
-  if (items.length === 0) return null;
-  const colsClass = items.length === 1 ? 'grid-cols-1' : 'grid-cols-2 divide-x divide-border';
-  return (
-    <div
-      className={`grid ${colsClass} border-b border-border bg-background/40 text-xs tabular-nums`}
-      aria-label="Market benchmarks"
-    >
-      {items.map(({ benchmark, pct }) => {
-        const pctColor = pct >= 0 ? 'text-positive' : 'text-negative';
-        const dotColor = BENCHMARK_DOT_COLOR[benchmark.ticker] ?? '#94a3b8';
-        return (
-          <div
-            key={benchmark.ticker}
-            aria-label={`${benchmark.label} ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`}
-            className="flex items-center justify-between gap-2 px-3 py-1.5 min-w-0"
-          >
-            <span className="inline-flex items-center gap-1.5 min-w-0">
-              <span
-                className="w-1.5 h-1.5 rounded-full shrink-0"
-                style={{ backgroundColor: dotColor }}
-                aria-hidden
-              />
-              <span className="text-text-secondary font-medium whitespace-nowrap truncate">
-                {benchmark.label}
-              </span>
-            </span>
-            <span className={`font-semibold whitespace-nowrap ${pctColor}`}>
-              {pct >= 0 ? '+' : ''}{pct.toFixed(2)}%
-            </span>
-          </div>
-        );
-      })}
-    </div>
-  );
 }
 
 function PortfolioListRow({
@@ -646,19 +580,23 @@ export function LandingPage() {
   // when at least two rows qualify — a leaderboard of one isn't a leaderboard.
   const rankedCount = Object.keys(rankById).length;
 
-  // Market benchmarks (S&P 500, Nasdaq) rendered as a compact 2-cell header
-  // strip inside the Users card, preserving fixed order across horizons.
+  // Market benchmarks (S&P 500, Nasdaq) shown in the Pulse card on the active
+  // price basis (extended vs. At Close), keeping the Users leaderboard pure.
   const landingBenchmarks = data?.benchmarks;
   const tickerCatalog = data?.tickerCatalog;
 
-  const activeBenchmarks = useMemo(() => {
+  const pulseBenchmarks = useMemo(() => {
     return (landingBenchmarks ?? [])
-      .map((benchmark) => ({
-        benchmark,
-        pct: getBenchmarkChangePercent(benchmark, showExtendedHours, timeframe),
-      }))
-      .filter((b): b is { benchmark: LandingBenchmark; pct: number } => b.pct !== null);
-  }, [landingBenchmarks, showExtendedHours, timeframe]);
+      .map((benchmark) => {
+        const pct = showExtendedHours
+          ? benchmark.dayChangePercent
+          : (benchmark.regularDayChangePercent ?? benchmark.dayChangePercent);
+        return pct !== null
+          ? { ticker: benchmark.ticker, label: benchmark.label, pct }
+          : null;
+      })
+      .filter((b): b is { ticker: string; label: string; pct: number } => b !== null);
+  }, [landingBenchmarks, showExtendedHours]);
 
   // Known tickers for Pulse inline linking + signed-in user's own allocations
   // for Upcoming earnings "You X%" chips, both derived from `tickerCatalog`.
@@ -805,11 +743,14 @@ export function LandingPage() {
               onOpenTicker={openDetail}
             />
 
-            {/* AI market snapshot (public); held tickers auto-link to detail. */}
+            {/* AI market snapshot (public); held tickers auto-link to detail,
+                with live S&P 500 / Nasdaq benchmarks tucked into the footer. */}
             <MarketPulse
               latest={pulse}
               knownTickers={knownTickers}
               onOpenTicker={openDetail}
+              benchmarks={pulseBenchmarks}
+              benchmarkBasisLabel={showSessionSwitch && atClose ? 'At close' : 'Today'}
             />
 
             {/* Upcoming macro releases + held-ticker earnings. Tap a row for
@@ -884,46 +825,43 @@ export function LandingPage() {
                   No portfolios yet. Be the first to create one!
                 </div>
               ) : (
-                <>
-                  <BenchmarkStrip items={activeBenchmarks} />
-                  <div className="divide-y divide-border">
-                    {portfolios.map((portfolio) => {
-                      const isRestricted =
-                        portfolio.visibility !== 'public' && portfolio.totalValue === null;
-                      const restrictedAllocOnly = isRestricted && portfolio.allocation_public;
-                      const shouldBlurValues = isFullyBlurred(portfolio);
-                      const displayValue = getDisplayValue(portfolio, showExtendedHours);
-                      const displayChangePercent = getDisplayChangePercent(
-                        portfolio,
-                        showExtendedHours,
-                        timeframe,
-                      );
-                      const displayChange = getDisplayDayChange(
-                        portfolio,
-                        showExtendedHours,
-                        timeframe,
-                      );
-                      const rank = rankById[portfolio.id] ?? null;
-                      const drivers = getOwnerDrivers(portfolio, showExtendedHours, timeframe);
+                <div className="divide-y divide-border">
+                  {portfolios.map((portfolio) => {
+                    const isRestricted =
+                      portfolio.visibility !== 'public' && portfolio.totalValue === null;
+                    const restrictedAllocOnly = isRestricted && portfolio.allocation_public;
+                    const shouldBlurValues = isFullyBlurred(portfolio);
+                    const displayValue = getDisplayValue(portfolio, showExtendedHours);
+                    const displayChangePercent = getDisplayChangePercent(
+                      portfolio,
+                      showExtendedHours,
+                      timeframe,
+                    );
+                    const displayChange = getDisplayDayChange(
+                      portfolio,
+                      showExtendedHours,
+                      timeframe,
+                    );
+                    const rank = rankById[portfolio.id] ?? null;
+                    const drivers = getOwnerDrivers(portfolio, showExtendedHours, timeframe);
 
-                      return (
-                        <PortfolioListRow
-                          key={portfolio.id}
-                          portfolio={portfolio}
-                          displayValue={displayValue}
-                          displayChange={displayChange}
-                          displayChangePercent={displayChangePercent}
-                          shouldBlurValues={shouldBlurValues}
-                          restrictedAllocOnly={restrictedAllocOnly}
-                          rank={rank}
-                          rankedCount={rankedCount}
-                          drivers={drivers}
-                          onOpenTicker={openDetail}
-                        />
-                      );
-                    })}
-                  </div>
-                </>
+                    return (
+                      <PortfolioListRow
+                        key={portfolio.id}
+                        portfolio={portfolio}
+                        displayValue={displayValue}
+                        displayChange={displayChange}
+                        displayChangePercent={displayChangePercent}
+                        shouldBlurValues={shouldBlurValues}
+                        restrictedAllocOnly={restrictedAllocOnly}
+                        rank={rank}
+                        rankedCount={rankedCount}
+                        drivers={drivers}
+                        onOpenTicker={openDetail}
+                      />
+                    );
+                  })}
+                </div>
               )}
               </div>
             </div>

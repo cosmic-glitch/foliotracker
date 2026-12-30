@@ -110,7 +110,7 @@ export interface PortfoliosResponse {
     extended: MarketMover[];
     extendedBasis?: 'extended-only' | 'regular';
   };
-  // Market benchmark strip (S&P 500, Nasdaq) shown in the Users header bar.
+  // Market benchmarks (S&P 500, Nasdaq) shown in the Pulse card footer.
   benchmarks?: LandingBenchmark[];
   // Public metadata + group allocation % per held ticker across real portfolios.
   tickerCatalog?: Record<string, TickerCatalogEntry>;

@@ -750,7 +750,6 @@ export function LandingPage() {
               knownTickers={knownTickers}
               onOpenTicker={openDetail}
               benchmarks={pulseBenchmarks}
-              benchmarkBasisLabel={showSessionSwitch && atClose ? 'At close' : 'Today'}
             />
 
             {/* Upcoming macro releases + held-ticker earnings. Tap a row for

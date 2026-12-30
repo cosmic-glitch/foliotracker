@@ -92,13 +92,11 @@ export function MarketPulse({
   knownTickers,
   onOpenTicker,
   benchmarks,
-  benchmarkBasisLabel,
 }: {
   latest: PulsePage | undefined;
   knownTickers?: ReadonlySet<string>;
   onOpenTicker?: (ticker: string) => void;
   benchmarks?: PulseBenchmarkItem[];
-  benchmarkBasisLabel?: string;
 }) {
   const [trail, setTrail] = useState<string[]>([]);
   const browsing = trail.length > 0;
@@ -195,38 +193,31 @@ export function MarketPulse({
         {showBenchmarks && (
           <div
             aria-label="Market benchmarks"
-            className="mt-2.5 pt-2 border-t border-border flex items-center justify-between gap-2 text-xs tabular-nums"
+            className="mt-2.5 pt-2 border-t border-border flex items-center gap-x-3.5 gap-y-1 flex-wrap text-xs tabular-nums"
           >
-            <div className="flex items-center gap-x-3.5 gap-y-1 min-w-0 flex-wrap">
-              {benchmarks.map((b) => {
-                const pctColor = b.pct >= 0 ? 'text-positive' : 'text-negative';
-                const dotColor = BENCHMARK_DOT_COLOR[b.ticker] ?? '#94a3b8';
-                return (
+            {benchmarks.map((b) => {
+              const pctColor = b.pct >= 0 ? 'text-positive' : 'text-negative';
+              const dotColor = BENCHMARK_DOT_COLOR[b.ticker] ?? '#94a3b8';
+              return (
+                <span
+                  key={b.ticker}
+                  aria-label={`${b.label} ${b.pct >= 0 ? '+' : ''}${b.pct.toFixed(2)}%`}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
                   <span
-                    key={b.ticker}
-                    aria-label={`${b.label} ${b.pct >= 0 ? '+' : ''}${b.pct.toFixed(2)}%`}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <span
-                      className="w-1.5 h-1.5 rounded-full shrink-0"
-                      style={{ backgroundColor: dotColor }}
-                      aria-hidden
-                    />
-                    <span className="text-text-secondary font-medium">
-                      {b.label}
-                    </span>
-                    <span className={`font-semibold ${pctColor}`}>
-                      {b.pct >= 0 ? '+' : ''}{b.pct.toFixed(2)}%
-                    </span>
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: dotColor }}
+                    aria-hidden
+                  />
+                  <span className="text-text-secondary font-medium">
+                    {b.label}
                   </span>
-                );
-              })}
-            </div>
-            {benchmarkBasisLabel && (
-              <span className="text-text-secondary whitespace-nowrap shrink-0">
-                {benchmarkBasisLabel}
-              </span>
-            )}
+                  <span className={`font-semibold ${pctColor}`}>
+                    {b.pct >= 0 ? '+' : ''}{b.pct.toFixed(2)}%
+                  </span>
+                </span>
+              );
+            })}
           </div>
         )}
       </div>

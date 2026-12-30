@@ -319,8 +319,8 @@ function PortfolioListRow({
   return (
     // One row, the whole thing a tap target (the per-row "View" button is gone,
     // replaced by a trailing chevron). For the signed-in owner's own row, an
-    // optional compact `Drivers:` sub-row sits beneath the link so tapping a
-    // ticker chip opens TickerDetailModal without leaving /.
+    // optional compact right-aligned drivers sub-row sits beneath the link so
+    // tapping a ticker chip opens TickerDetailModal without leaving /.
     <div className={showDrivers ? 'bg-accent/[0.04]' : undefined}>
     <Link
       to={`/${portfolio.id}`}
@@ -437,8 +437,10 @@ function PortfolioListRow({
       <ChevronRight className="w-4 h-4 shrink-0 text-text-secondary/60" aria-hidden />
     </Link>
     {showDrivers && (
-      <div className="px-3 pb-2 -mt-0.5 flex items-center gap-1.5 flex-wrap">
-        <span className="text-[11px] text-text-secondary">Drivers:</span>
+      <div
+        aria-label="Top P&L drivers"
+        className="pl-3 pr-4 pb-2 -mt-0.5 flex items-center justify-end gap-1.5 flex-wrap"
+      >
         {drivers.map((d) => (
           <button
             key={d.ticker}

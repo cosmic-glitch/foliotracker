@@ -41,10 +41,6 @@ Copy `.env.example` to `.env` and fill in your values:
 # Backend (Vercel Serverless)
 SUPABASE_URL=https://your-project.supabase.co
 SUPABASE_SERVICE_KEY=your_service_key
-
-# Frontend (optional - for direct Supabase access)
-VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_ANON_KEY=your_anon_key
 ```
 
 ### Database Setup

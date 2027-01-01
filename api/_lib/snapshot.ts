@@ -49,6 +49,13 @@ import {
 } from './overnight.js';
 import { setSnapshotInRedis, setPricesInRedis, setLandingBenchmarksInRedis, type LandingBenchmark } from './redis.js';
 import {
+  DailyPriceCache,
+  loadPreviousSnapshots,
+  loadRecentDailyValues,
+  mergeRecordedDailyValues,
+  savePreviousSnapshots,
+} from './snapshot-cache.js';
+import {
   closedTodayTickers,
   dayTotals,
   editsFor,
@@ -917,7 +924,17 @@ export async function sampleOvernightBars(now: Date = new Date()): Promise<numbe
 }
 
 // Refresh all portfolio snapshots
-export async function refreshAllSnapshots(): Promise<void> {
+export interface RefreshAllOptions {
+  // VM cron only: serve the previous snapshots, 30-day daily values and 35-day
+  // daily prices from the disk copy (snapshot-cache.ts) instead of
+  // re-downloading them from Supabase every tick.
+  localCache?: boolean;
+}
+
+// Returns the snapshots it wrote (with the updated_at stored), so the caller
+// can record daily values without reading them back from Supabase.
+export async function refreshAllSnapshots(options: RefreshAllOptions = {}): Promise<DbPortfolioSnapshot[]> {
+  const { localCache = false } = options;
   console.log('Starting refresh of all portfolio snapshots...');
 
   // Get all portfolios and their holdings
@@ -1031,7 +1048,7 @@ export async function refreshAllSnapshots(): Promise<void> {
   const recentEditsSinceIso = createETDate(shiftDateKey(thirtyDayCutoff, -5), 0, 0).toISOString();
 
   const [recentDailyValues, recentHoldingsEdits] = await Promise.all([
-    getRecentPortfolioDailyValues(thirtyDayCutoff),
+    localCache ? loadRecentDailyValues(thirtyDayCutoff) : getRecentPortfolioDailyValues(thirtyDayCutoff),
     getRecentHoldingsEdits(recentEditsSinceIso),
   ]);
 
@@ -1048,8 +1065,16 @@ export async function refreshAllSnapshots(): Promise<void> {
   const startDate = new Date();
   startDate.setDate(startDate.getDate() - 35); // Fetch extra days to cover weekends/holidays
 
-  // Get existing daily prices from database
-  const existingPrices = await getDailyPrices(historicalTickerArray, 35);
+  // Get existing daily prices from database (or the VM's copy of it)
+  let dailyPriceCache: DailyPriceCache | null = null;
+  let existingPrices: Awaited<ReturnType<typeof getDailyPrices>>;
+  if (localCache) {
+    const loaded = await DailyPriceCache.load(tradingDate, historicalTickerArray, 35);
+    dailyPriceCache = loaded.cache;
+    existingPrices = loaded.prices;
+  } else {
+    existingPrices = await getDailyPrices(historicalTickerArray, 35);
+  }
   const existingDates = new Map<string, Set<string>>();
   for (const price of existingPrices) {
     if (!existingDates.has(price.ticker)) {
@@ -1104,6 +1129,7 @@ export async function refreshAllSnapshots(): Promise<void> {
         // changed (so pre-split cached rows self-heal automatically).
         if (prevCached === undefined || Math.abs(prevCached - point.close) > 1e-4) {
           cachePromises.push(upsertDailyPrice(ticker, point.date, point.close));
+          dailyPriceCache?.set(ticker, point.date, point.close);
         }
       }
     }
@@ -1114,6 +1140,8 @@ export async function refreshAllSnapshots(): Promise<void> {
       console.log(`Cached ${cachePromises.length} daily price records`);
     }
   }
+  // Only after the upserts succeeded, so the copy never holds rows Supabase lacks.
+  await dailyPriceCache?.save();
 
   // Fetch 1D intraday / overnight data for the current or most recent session.
   console.log(isOvernight(today) ? 'Fetching overnight quotes & bars...' : 'Fetching 1D intraday data...');
@@ -1219,7 +1247,7 @@ export async function refreshAllSnapshots(): Promise<void> {
 
   // Batch-read existing snapshots for regular_history_1d_json fallback and
   // preserving priorPreviousClose if a ticker hit price_cache mid-overnight.
-  const existingSnapshots = await getAllPortfolioSnapshots();
+  const existingSnapshots = localCache ? await loadPreviousSnapshots() : await getAllPortfolioSnapshots();
   const existingSnapshotMap = new Map(existingSnapshots.map(s => [s.portfolio_id, s]));
   if (priorPreviousCloses) {
     for (const snap of existingSnapshots) {
@@ -1242,6 +1270,7 @@ export async function refreshAllSnapshots(): Promise<void> {
 
   // Compute snapshots for each portfolio
   console.log(`Computing snapshots for ${portfolios.length} portfolios...`);
+  const written: DbPortfolioSnapshot[] = [];
   for (const portfolio of portfolios) {
     const holdings = allHoldingsMap.get(portfolio.id) || [];
 
@@ -1308,13 +1337,17 @@ export async function refreshAllSnapshots(): Promise<void> {
       stale_tickers: portfolioStaleTickers,
     };
 
-    await upsertPortfolioSnapshot(snapshot);
+    const updatedAt = await upsertPortfolioSnapshot(snapshot);
+    // JSON round-trip: exactly what a Supabase read (or the disk copy) returns.
+    written.push(JSON.parse(JSON.stringify({ ...snapshot, updated_at: updatedAt })));
     // Also write to Redis cache
     await setSnapshotInRedis(portfolio.id, { ...snapshot, updated_at: new Date().toISOString() });
     console.log(`Updated snapshot for portfolio: ${portfolio.id}`);
   }
 
+  if (localCache) await savePreviousSnapshots(written);
   console.log('Refresh complete!');
+  return written;
 }
 
 // Refresh a single portfolio snapshot (called after edit)
@@ -1588,11 +1621,16 @@ export async function refreshPortfolioSnapshot(portfolioId: string): Promise<voi
 // failing for that portfolio) are skipped rather than recorded stale.
 const SNAPSHOT_MAX_AGE_MS = 90 * 60 * 1000;
 
-export async function recordDailyValues(now: Date = new Date()): Promise<number> {
+// `snapshots`: the ones refreshAllSnapshots just wrote (VM cron), to skip
+// reading them back; `localCache` keeps the VM's daily-values copy in step.
+export async function recordDailyValues(
+  now: Date = new Date(),
+  options: { snapshots?: DbPortfolioSnapshot[]; localCache?: boolean } = {},
+): Promise<number> {
   const date = getDailyValueRecordDate(now);
   if (!date) return 0;
 
-  const snapshots = await getAllPortfolioSnapshots();
+  const snapshots = options.snapshots ?? await getAllPortfolioSnapshots();
   const rows: DbPortfolioDailyValue[] = [];
   for (const snapshot of snapshots) {
     if (now.getTime() - new Date(snapshot.updated_at).getTime() > SNAPSHOT_MAX_AGE_MS) {
@@ -1618,5 +1656,6 @@ export async function recordDailyValues(now: Date = new Date()): Promise<number>
   }
 
   await upsertPortfolioDailyValues(rows);
+  if (options.localCache) await mergeRecordedDailyValues(rows);
   return rows.length;
 }

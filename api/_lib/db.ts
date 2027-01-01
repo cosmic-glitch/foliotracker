@@ -1259,8 +1259,15 @@ export async function insertMarketPulse(
 }
 
 // Newest first. `before` (an ISO generated_at) pages back through history.
-export async function getRecentMarketPulses(limit: number, before?: string): Promise<DbMarketPulse[]> {
-  let query = supabase.from('market_pulse').select('*');
+// Leaves out `input` (~17 KB of generator input per row, never displayed):
+// it made each landing-page pulse fetch ~35 KB of Supabase egress.
+export async function getRecentMarketPulses(
+  limit: number,
+  before?: string
+): Promise<Omit<DbMarketPulse, 'input'>[]> {
+  let query = supabase
+    .from('market_pulse')
+    .select('id, generated_at, market_status, headline, body, sources, model');
   if (before) query = query.lt('generated_at', before);
   const { data, error } = await query
     .order('generated_at', { ascending: false })
@@ -1405,18 +1412,44 @@ export async function getAllPortfolioSnapshots(): Promise<DbPortfolioSnapshot[]>
   return data || [];
 }
 
+// Returns the updated_at it wrote, so the VM's local snapshot copy
+// (snapshot-cache.ts) can tell its own writes from later ones made elsewhere.
 export async function upsertPortfolioSnapshot(
   snapshot: Omit<DbPortfolioSnapshot, 'updated_at'>
-): Promise<void> {
+): Promise<string> {
+  const updatedAt = new Date().toISOString();
   const { error } = await supabase.from('portfolio_snapshots').upsert(
     {
       ...snapshot,
-      updated_at: new Date().toISOString(),
+      updated_at: updatedAt,
     },
     { onConflict: 'portfolio_id' }
   );
 
   if (error) throw error;
+  return updatedAt;
+}
+
+// portfolio_id → updated_at for every snapshot: a few hundred bytes, vs the
+// full rows' ~0.5 MB. Used by snapshot-cache.ts to re-read only changed rows.
+export async function getPortfolioSnapshotStamps(): Promise<Map<string, string>> {
+  const { data, error } = await supabase
+    .from('portfolio_snapshots')
+    .select('portfolio_id, updated_at');
+
+  if (error) throw error;
+  return new Map((data || []).map((r) => [r.portfolio_id as string, r.updated_at as string]));
+}
+
+export async function getPortfolioSnapshotsByIds(portfolioIds: string[]): Promise<DbPortfolioSnapshot[]> {
+  if (portfolioIds.length === 0) return [];
+  const { data, error } = await supabase
+    .from('portfolio_snapshots')
+    .select('*')
+    .in('portfolio_id', portfolioIds);
+
+  if (error) throw error;
+  return data || [];
 }
 
 export async function deletePortfolioSnapshot(portfolioId: string): Promise<void> {
@@ -1484,9 +1517,12 @@ export async function getPortfolioDailyValues(portfolioId: string): Promise<DbPo
 // Recent daily values across all portfolios (or one), grouped by portfolio_id
 // in ascending date order. Used by snapshot refresh to build the 30D view from
 // actual recorded balances rather than back-projecting current shares.
+// Best-effort by default (a read error returns what was read so far). Pass
+// throwOnError where a partial result would be cached (snapshot-cache.ts).
 export async function getRecentPortfolioDailyValues(
   sinceDate: string,
   portfolioId?: string,
+  throwOnError = false,
 ): Promise<Map<string, DbPortfolioDailyValue[]>> {
   const out = new Map<string, DbPortfolioDailyValue[]>();
   const PAGE_SIZE = 1000;
@@ -1518,6 +1554,7 @@ export async function getRecentPortfolioDailyValues(
       if (data.length < PAGE_SIZE) break;
     }
   } catch (e) {
+    if (throwOnError) throw e;
     console.warn('[daily-values] could not read recent portfolio_daily_values:', e);
   }
   return out;

@@ -54,8 +54,11 @@ async function main(): Promise<void> {
 
   console.log(`[${now.toISOString()}] refresh starting (live=${isLiveMarketSession(now)}, overnight=${isOvernight(now)})`);
 
+  // localCache: the disk copy in api/_lib/snapshot-cache.ts keeps each tick from
+  // re-downloading ~1.2 MB of slow-changing rows (Supabase egress quota).
+  let written: Awaited<ReturnType<typeof refreshAllSnapshots>> = [];
   await withOneRetry(async () => {
-    await refreshAllSnapshots();
+    written = await refreshAllSnapshots({ localCache: true });
     await deleteExpiredSessions();
   });
 
@@ -66,7 +69,7 @@ async function main(): Promise<void> {
   // refresh, but still exits non-zero so healthchecks alerts — a missed
   // evening is a permanent hole in the history unless re-backfilled.
   try {
-    const recorded = await recordDailyValues(now);
+    const recorded = await recordDailyValues(now, { snapshots: written, localCache: true });
     if (recorded > 0) console.log(`[${new Date().toISOString()}] recorded daily values for ${recorded} portfolios`);
   } catch (err) {
     console.error('recordDailyValues failed:', err);
